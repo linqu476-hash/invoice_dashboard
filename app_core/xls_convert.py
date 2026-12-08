@@ -4,6 +4,7 @@ No Streamlit in here. Tries, in this order, until one works:
   1. xlrd            (in requirements.txt)           values are copied into a new .xlsx
   2. python-calamine (optional: pip install python-calamine)   same, if you prefer it
   3. LibreOffice     (only if `soffice` is installed on the machine)   keeps the formatting too
+  4. built-in reader (app_core/xls_reader.py, pure Python, nothing to install)   text, numbers, dates, formula results
 If none works, ConvertError says what was tried, so the person sees why instead of a bare 'failed'."""
 import datetime as dt
 import os
@@ -104,7 +105,29 @@ def _via_soffice(path):
             return f.read()
 
 
-ROUTES = (("xlrd", _via_xlrd), ("python-calamine", _via_calamine), ("LibreOffice", _via_soffice))
+def _via_builtin(path):
+    from .xls_reader import XlsError, read_xls
+    with open(path, "rb") as f:
+        data = f.read()
+    try:
+        sheets = read_xls(data)
+    except XlsError as e:
+        raise ConvertError(str(e)) from None
+    except Exception:                                    # damaged or unusual file
+        raise ConvertError("not a readable Excel 97-2003 file") from None
+    out = openpyxl.Workbook()
+    out.remove(out.active)
+    for name, visible, cells in sheets:
+        ws = out.create_sheet(name[:31] or "Sheet")
+        for (r, c), v in cells.items():
+            _put(ws, r, c, v)
+        if not visible:
+            ws.sheet_state = "hidden"
+    out.active = next((i for i, w in enumerate(out.worksheets) if w.sheet_state == "visible"), 0)
+    return _save(out)
+
+
+ROUTES = (("xlrd", _via_xlrd), ("python-calamine", _via_calamine), ("LibreOffice", _via_soffice), ("built-in reader", _via_builtin))
 
 
 def xls_to_xlsx(data, label="file"):
