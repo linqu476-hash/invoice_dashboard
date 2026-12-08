@@ -1037,6 +1037,17 @@ class _Collect(logging.Handler):
     def emit(self, record):
         self.items.append(record.getMessage())
 
+def file_stem(base, fam):
+    """File name of one invoice family: <INV>_<COUNTRY>_<MODE>, e.g. SC260527_HONG KONG_Courier (the memo calls Air Express 'Courier').
+    Country / mode come from the first carton of the family; a part that is empty in the master is left out."""
+    import re
+    first = fam[0][1]
+    country = next(iter(sorted(first["country"])), "")
+    mode = next(iter(sorted(first.get("mode", ()))), "")
+    mode = "Courier" if mode.upper() == "AIR EXPRESS" else mode.title() if mode not in ("AIR-CC",) else mode
+    parts = [base] + [re.sub(r'[\\/:*?"<>|]+', "-", " ".join(x.split())).strip() for x in (country, mode) if x]
+    return "_".join(parts)
+
 def process(master, template, packing, date_txt, outdir, consignees=None, hide_comp=None, merge=True, marks=None, progress=None):
     """Build every invoice (+ packing list) and the combined workbook. Returns a JSON-friendly result dict.
     progress(fraction 0..1, text) is called after every invoice and every saved file (the page shows it while the build runs)."""
@@ -1093,9 +1104,10 @@ def process(master, template, packing, date_txt, outdir, consignees=None, hide_c
         for base, fwb in fam_wb.items():              # one file per invoice family: SC260460.xlsx = SC260460, -1, -2 ...
             del fwb["__tpl"]; fwb.active = 0
             cut_rows(fwb)
-            fwb.save(os.path.join(outdir, f"{base}.xlsx"))
-            files.append(f"{base}.xlsx")
-            say(f"Saved {base}.xlsx ({len(files)} of {len(fam_wb)} files)")
+            fname = f"{file_stem(base, fams[base])}.xlsx"
+            fwb.save(os.path.join(outdir, fname))
+            files.append(fname)
+            say(f"Saved {fname} ({len(files)} of {len(fam_wb)} files)")
         del wb_all["__tpl"]; wb_all.active = 0
         cut_rows(wb_all)
         first = next(iter(invs)).split("-")[0]
