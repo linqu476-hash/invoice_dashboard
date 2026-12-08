@@ -9,6 +9,55 @@ from invoicing import extract
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
+MEMO_TEMPLATE = "assets/EXP_MEMO_TEMPLATE.xlsx"          # clean copy of EXP_MEMO_SC......xlsx (put it in the assets folder of the project)
+MEMO_SLOTS = 80                                          # 10 memo cards x 8 bands per MEMO-PRINT OUT page = master rows 4..83
+MEMO_FWD = {"COURIER": "DHL-EX", "AIR-CC": "DGF"}        # FWD typed on the memo card by Mode (as in EXP_MEMO_SC260501-SC260525); other modes stay blank
+
+
+def _inv_key(inv):
+    base, _, n = inv.partition("-")
+    return base, int(n) if n.isdigit() else 0
+
+
+def memo_files(template, summary, unchecked):
+    """EXP MEMO workbooks built from the ticked invoices of the check list.
+    Fills 'MASTER SHEET ' (NO, INVOICE NO, CUSTOMER NO., COUNTRY, PODD, MODE) - the MEMO-PRINT OUT cards read it by formula.
+    80 invoices per workbook; more than that -> several workbooks. -> [(file name, bytes)]"""
+    import io
+    import openpyxl
+    items = sorted((s for s in summary if s["inv"] not in unchecked), key=lambda s: _inv_key(s["inv"]))
+    out = []
+    for start in range(0, len(items), MEMO_SLOTS):
+        chunk = items[start:start + MEMO_SLOTS]
+        wb = openpyxl.load_workbook(io.BytesIO(template))
+        ms, pr = wb["MASTER SHEET "], wb["MEMO-PRINT OUT"]
+        for i, s in enumerate(chunk):
+            r = 4 + i
+            cus = s.get("cus")
+            cus = int(cus) if str(cus or "").strip().isdigit() else cus
+            ms.cell(r, 1).value = start + i + 1
+            ms.cell(r, 2).value = s["inv"]
+            ms.cell(r, 3).value = cus
+            ms.cell(r, 4).value = s["country"]
+            ms.cell(r, 5).value = s.get("podd")
+            ms.cell(r, 6).value = s.get("mode")
+            ms.cell(r, 5).number_format = "dd\\-mmm\\-yyyy"
+        fwd = {}                                                  # master row -> card cell of FWD
+        for row in pr.iter_rows():
+            for c in row:
+                v = c.value
+                if isinstance(v, str) and v.startswith("=IF('MASTER SHEET '!B") and pr.cell(c.row, c.column - 1).value == "INV: ":
+                    fwd[int(v.split("!B")[1].split("=")[0])] = (c.row + 5, c.column + 1)
+        for i, s in enumerate(chunk):
+            f = MEMO_FWD.get(str(s.get("mode") or "").strip().upper())
+            if f and 4 + i in fwd:
+                pr.cell(*fwd[4 + i]).value = f
+        wb.calculation.fullCalcOnLoad = True
+        bases = [x["inv"].split("-")[0] for x in chunk]
+        buf = io.BytesIO(); wb.save(buf)
+        out.append((f"EXP_MEMO_{min(bases)}-{max(bases)}.xlsx", buf.getvalue()))
+    return out
+
 
 def checklist_xlsx(source, summary, low, force, unchecked):
     """Check list workbook: sheet 'Master' (every invoice, Include tick, CRD, Mode ...) + sheet 'Skipped small' (below the minimum)."""
@@ -172,6 +221,34 @@ with tab_master:
         st.download_button("⬇ Check list (.xlsx)", checklist_xlsx(m["source"], summary_all, low_all, force, unchecked),
                            file_name=f"CHECKLIST_{datetime.now():%Y%m%d_%H%M}.xlsx", mime=XLSX, key="dl_checklist",
                            help="All invoices of the master + the skipped small ones, with CRD, Mode and the ticks as applied.")
+        # ---------------- memo built from the check list
+        st.markdown("##### EXP memo")
+        from pathlib import Path
+        tpl_path = Path(__file__).resolve().parent.parent / MEMO_TEMPLATE
+        tpl = tpl_path.read_bytes() if tpl_path.exists() else None
+        if tpl is None:
+            up = st.file_uploader(f"Memo template ({MEMO_TEMPLATE} not found) - upload EXP_MEMO_TEMPLATE.xlsx", type=["xlsx"], key="memo_tpl")
+            tpl = up.getvalue() if up else None
+        n_memo = len([s for s in summary_all if s["inv"] not in unchecked])
+        if tpl is None:
+            st.caption("Memo needs the template first.")
+        elif not n_memo:
+            st.caption("No invoice is ticked, so there is nothing for the memo.")
+        else:
+            files = memo_files(tpl, summary_all, unchecked)
+            if any(not s.get("podd") for s in summary_all if s["inv"] not in unchecked):
+                st.caption("Some invoices have no PODD (no PODD column or empty cell in the packing plan): fill it on MASTER SHEET.")
+            if len(files) == 1:
+                st.download_button(f"⬇ {files[0][0]}", files[0][1], file_name=files[0][0], mime=XLSX, key="dl_memo",
+                                   help=f"{n_memo} invoices from the ticked check list, one memo card each.")
+            else:
+                import io, zipfile
+                zb = io.BytesIO()
+                with zipfile.ZipFile(zb, "w", zipfile.ZIP_DEFLATED) as z:
+                    for name, data in files:
+                        z.writestr(name, data)
+                st.download_button(f"⬇ EXP memos ({len(files)} files, {n_memo} invoices).zip", zb.getvalue(), file_name="EXP_MEMOS.zip",
+                                   mime="application/zip", key="dl_memo", help="80 memo cards per workbook.")
 
 # ------------------------------------------------------------------ transform column names only
 with tab_transform:
