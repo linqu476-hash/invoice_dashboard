@@ -301,7 +301,8 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
         return min(ds) if ds else None
     extract.last_low = {k: dict(total=v[0], country=v[1], crd=inv_crd(k),
                                 cus=next((l["cus"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["cus"]), None),
-                                fwd=next((l["fwd"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["fwd"]), None), mode=modes.get(k) or next(
+                                fwd=next((l["fwd"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["fwd"]), None),
+                                coo=next((l["coo"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["coo"]), None), mode=modes.get(k) or next(
         (l["mode"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["mode"]), None)) for k, v in low.items()}
 
     # splits: 2nd carton of an invoice -> -1, 3rd -> -2 ...
