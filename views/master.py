@@ -93,9 +93,9 @@ def checklist_xlsx(source, summary, low, force, unchecked):
     sheet(wb.active, f"Master check list - {inc} of {len(summary)} invoices included", ["Include", "Invoice", "Country", "Customer No", "CRD", "Mode", "PO lines",
           "Pieces", "Amount (USD)", "N.W", "G.W", "Checked", "Remark"], rows, [9, 14, 16, 13, 12, 14, 9, 9, 14, 9, 9, 10, 28], {8: "#,##0.00"})
     wb.active.title = "Master"
-    rows = [["Yes" if k in force else "No", k, fd(v.get("crd")), v.get("mode") or "", v.get("total"), v.get("country"), ""] for k, v in low.items()]
+    rows = [["Yes" if k in force else "No", k, fd(v.get("crd")), v.get("mode") or "", v.get("total"), v.get("country"), str(v.get("cus") or ""), ""] for k, v in low.items()]
     sheet(wb.create_sheet("Skipped small"), f"Skipped as too small - {len(low)} invoices", ["Build anyway", "Invoice", "CRD", "Mode",
-          "Total (USD)", "Country", "Remark"], rows, [13, 14, 12, 14, 14, 18, 28], {4: "#,##0.00"})
+          "Total (USD)", "Country", "Customer No", "Remark"], rows, [13, 14, 12, 14, 14, 18, 13, 28], {4: "#,##0.00"})
     buf = io.BytesIO(); wb.save(buf)
     return buf.getvalue()
 
@@ -186,7 +186,8 @@ with tab_master:
                 with st.expander(f"Skipped as too small ({len(set(low_all) - force)})", expanded=True):
                     st.caption("Tick **Build anyway** for an invoice that must be built although it is below the minimum.")
                     d1 = pd.DataFrame([{"Build anyway": k in force, "Invoice": k, "CRD": fdate(v.get("crd")), "Mode": v.get("mode") or "",
-                                        "Total (USD)": v.get("total"), "Country": v.get("country")} for k, v in low_all.items()])
+                                        "Total (USD)": v.get("total"), "Country": v.get("country"),
+                                        "Customer No": str(v.get("cus") or "")} for k, v in low_all.items()])
                     e1 = st.data_editor(d1, hide_index=True, key="chk_low", disabled=[c for c in d1.columns if c != "Build anyway"],
                                         column_config={"Build anyway": st.column_config.CheckboxColumn(),
                                                        "Total (USD)": st.column_config.NumberColumn(format="%.2f")})
