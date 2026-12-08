@@ -88,10 +88,10 @@ def checklist_xlsx(source, summary, low, force, unchecked):
         ws.auto_filter.ref = f"A4:{openpyxl.utils.get_column_letter(len(head))}{max(ws.max_row, 5)}"
 
     inc = sum(1 for s in summary if s["inv"] not in unchecked)
-    rows = [["Yes" if s["inv"] not in unchecked else "No", s["inv"], s["country"], fd(s.get("crd")), s.get("mode") or "", s["po"], s["qty"],
+    rows = [["Yes" if s["inv"] not in unchecked else "No", s["inv"], s["country"], str(s.get("cus") or ""), fd(s.get("crd")), s.get("mode") or "", s["po"], s["qty"],
              s["amount"], s["nw"], s["gw"], "", ""] for s in summary]
-    sheet(wb.active, f"Master check list - {inc} of {len(summary)} invoices included", ["Include", "Invoice", "Country", "CRD", "Mode", "PO lines",
-          "Pieces", "Amount (USD)", "N.W", "G.W", "Checked", "Remark"], rows, [9, 14, 16, 12, 14, 9, 9, 14, 9, 9, 10, 28], {7: "#,##0.00"})
+    sheet(wb.active, f"Master check list - {inc} of {len(summary)} invoices included", ["Include", "Invoice", "Country", "Customer No", "CRD", "Mode", "PO lines",
+          "Pieces", "Amount (USD)", "N.W", "G.W", "Checked", "Remark"], rows, [9, 14, 16, 13, 12, 14, 9, 9, 14, 9, 9, 10, 28], {8: "#,##0.00"})
     wb.active.title = "Master"
     rows = [["Yes" if k in force else "No", k, fd(v.get("crd")), v.get("mode") or "", v.get("total"), v.get("country"), ""] for k, v in low.items()]
     sheet(wb.create_sheet("Skipped small"), f"Skipped as too small - {len(low)} invoices", ["Build anyway", "Invoice", "CRD", "Mode",
@@ -192,7 +192,7 @@ with tab_master:
                                                        "Total (USD)": st.column_config.NumberColumn(format="%.2f")})
             st.markdown("##### Invoices in the master")
             st.caption("Untick **Include** to leave an invoice (or just one carton, e.g. SC260544-1) out of the master.")
-            d2 = pd.DataFrame([{"Include": s["inv"] not in unchecked, "Invoice": s["inv"], "Country": s["country"], "CRD": fdate(s.get("crd")),
+            d2 = pd.DataFrame([{"Include": s["inv"] not in unchecked, "Invoice": s["inv"], "Country": s["country"], "Customer No": str(s.get("cus") or ""), "CRD": fdate(s.get("crd")),
                                 "Mode": s.get("mode") or "", "PO lines": s["po"], "Pieces": s["qty"], "Amount (USD)": s["amount"],
                                 "N.W": s["nw"], "G.W": s["gw"]} for s in summary_all])
             e2 = st.data_editor(d2, hide_index=True, key="chk_master", disabled=[c for c in d2.columns if c != "Include"],
