@@ -1,4 +1,6 @@
 """Step 1: packing plan (or Pre-sell file) -> MASTER_INVOICE.xlsx, and the Pre-sell column-name transform."""
+from datetime import datetime
+
 import pandas as pd
 import streamlit as st
 
@@ -6,6 +8,47 @@ from app_core import packing_uploads, runner, theme
 from invoicing import extract
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def checklist_xlsx(source, summary, low, force, unchecked):
+    """Check list workbook: sheet 'Master' (every invoice, Include tick, CRD, Mode ...) + sheet 'Skipped small' (below the minimum)."""
+    import io
+    from datetime import datetime
+    import openpyxl
+    from openpyxl.styles import Alignment, Font, PatternFill
+    fd = lambda d: d.strftime("%Y-%m-%d") if hasattr(d, "strftime") else (d or "")
+    wb = openpyxl.Workbook()
+
+    def sheet(ws, title, head, rows, widths, numfmt=None):
+        ws.append([title]); ws["A1"].font = Font(bold=True, size=13)
+        ws.append([f"Source: {source}    Created: {datetime.now():%Y-%m-%d %H:%M}"])
+        ws.append([])
+        ws.append(head)
+        for c in ws[4]:
+            c.font = Font(bold=True, color="FFFFFF"); c.fill = PatternFill("solid", fgColor="305496")
+            c.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        for r in rows:
+            ws.append(r)
+        for i, w in enumerate(widths, 1):
+            ws.column_dimensions[openpyxl.utils.get_column_letter(i)].width = w
+        for row in ws.iter_rows(min_row=5, max_row=ws.max_row):
+            row[0].alignment = Alignment(horizontal="center")
+            for i, c in (numfmt or {}).items():
+                row[i].number_format = c
+        ws.freeze_panes = "A5"
+        ws.auto_filter.ref = f"A4:{openpyxl.utils.get_column_letter(len(head))}{max(ws.max_row, 5)}"
+
+    inc = sum(1 for s in summary if s["inv"] not in unchecked)
+    rows = [["Yes" if s["inv"] not in unchecked else "No", s["inv"], s["country"], fd(s.get("crd")), s.get("mode") or "", s["po"], s["qty"],
+             s["amount"], s["nw"], s["gw"], "", ""] for s in summary]
+    sheet(wb.active, f"Master check list - {inc} of {len(summary)} invoices included", ["Include", "Invoice", "Country", "CRD", "Mode", "PO lines",
+          "Pieces", "Amount (USD)", "N.W", "G.W", "Checked", "Remark"], rows, [9, 14, 16, 12, 14, 9, 9, 14, 9, 9, 10, 28], {7: "#,##0.00"})
+    wb.active.title = "Master"
+    rows = [["Yes" if k in force else "No", k, fd(v.get("crd")), v.get("mode") or "", v.get("total"), v.get("country"), ""] for k, v in low.items()]
+    sheet(wb.create_sheet("Skipped small"), f"Skipped as too small - {len(low)} invoices", ["Build anyway", "Invoice", "CRD", "Mode",
+          "Total (USD)", "Country", "Remark"], rows, [13, 14, 12, 14, 14, 18, 28], {4: "#,##0.00"})
+    buf = io.BytesIO(); wb.save(buf)
+    return buf.getvalue()
 
 theme.page_header("Packing plan to master", "📦")
 tab_master, tab_transform = st.tabs(["Build master invoice", "Transform column names"])
@@ -126,6 +169,9 @@ with tab_master:
                 st.rerun()
         if not packing:
             st.caption("Upload the packing plan again to use the check list (it rebuilds from the uploaded file).")
+        st.download_button("⬇ Check list (.xlsx)", checklist_xlsx(m["source"], summary_all, low_all, force, unchecked),
+                           file_name=f"CHECKLIST_{datetime.now():%Y%m%d_%H%M}.xlsx", mime=XLSX, key="dl_checklist",
+                           help="All invoices of the master + the skipped small ones, with CRD, Mode and the ticks as applied.")
 
 # ------------------------------------------------------------------ transform column names only
 with tab_transform:
