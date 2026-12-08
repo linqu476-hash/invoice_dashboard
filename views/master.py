@@ -1,4 +1,5 @@
 """Step 1: packing plan (or Pre-sell file) -> MASTER_INVOICE.xlsx, and the Pre-sell column-name transform."""
+import re
 from datetime import datetime
 
 import pandas as pd
@@ -62,6 +63,19 @@ def memo_files(template, summary, unchecked):
                 v = c.value
                 if isinstance(v, str) and v.startswith("=IF('MASTER SHEET '!B") and pr.cell(c.row, c.column - 1).value == "INV: ":
                     fwd[int(v.split("!B")[1].split("=")[0])] = (c.row + 5, c.column + 1)
+        coo_cells = {}                                            # master row -> card cell of CO (value cell right of a "CO" label)
+        for mr, (fr, fc) in fwd.items():
+            for rr in range(fr - 8, fr + 9):
+                for cc in range(max(1, fc - 4), fc + 7):
+                    lab = pr.cell(rr, cc).value
+                    if isinstance(lab, str) and re.sub(r"[^A-Z/]", "", lab.upper()) in ("CO", "C/O", "COO"):
+                        coo_cells[mr] = (rr, cc + 1)
+                        break
+                if mr in coo_cells:
+                    break
+        for i, s in enumerate(chunk):
+            if s.get("coo") and 4 + i in coo_cells:
+                pr.cell(*coo_cells[4 + i]).value = s["coo"]        # COO of the packing plan (e.g. REX) on the memo card
         for i, s in enumerate(chunk):
             f = _fwd(s.get("fwd")) or MEMO_FWD.get(_memo_mode(s.get("mode")).upper())   # FWD NAME of the packing plan; the mode table only when it is empty
             if f and 4 + i in fwd:
