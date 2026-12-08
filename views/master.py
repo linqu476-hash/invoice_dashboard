@@ -334,7 +334,7 @@ with tab_loading:
     plan = st.file_uploader("Packing plan (.xlsx)", type=["xlsx"], key="la_plan")
     pdfs = st.file_uploader("AWB label PDFs (DHL / FedEx)", type=["pdf"], accept_multiple_files=True, key="la_pdfs",
                             help="The invoice number is read from the PDF (INV.NO / INV:), the AWB from WAYBILL (DHL) or TRK# (FedEx). The file name is the fallback.")
-    sheet = st.text_input("Sheet name (optional)", help="Default: the first sheet that has the INV.NO. and PO Number headers.")
+    la_sheet = st.text_input("Sheet name (optional)", help="Default: the first sheet that has the INV.NO. and PO Number headers.", key="la_sheet")
     with st.expander("Rules applied"):
         st.markdown("- **Invoice built** in the master -> Remark **CLEARANCE <forwarder>**; **skipped** (too small) -> **NO CLEARANCE**. "
                     "Same limits as the master page.\n"
@@ -349,7 +349,7 @@ with tab_loading:
             f.write(plan.getvalue())
         try:
             with st.spinner("Reading the packing plan and the PDFs ..."):
-                rows, notes = la.build_rows(f.name, [(p.name, p.getvalue()) for p in pdfs or []], sheet.strip() or None)
+                rows, notes = la.build_rows(f.name, [(p.name, p.getvalue()) for p in pdfs or []], la_sheet.strip() or None)
             st.session_state["la_run"] = dict(rows=rows, notes=notes)
         except Exception as e:
             st.session_state.pop("la_run", None)
