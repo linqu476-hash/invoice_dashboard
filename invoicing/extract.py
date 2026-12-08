@@ -58,7 +58,7 @@ WANT = dict(inv="inv.no.", po="po number", cus="gps customer number", country="c
             hts="hts code1:", price="price per unit", adj="total adjustments", unit_w="weight",
             carton_w="carton weight", carton_no="carton no.",
             cpo="customer number", art="article number",
-            crd="customer request date (crd)", mode="shipment method", merch="total merchandise amount")
+            crd="customer request date (crd)", mode="shipment method", podd="podd", merch="total merchandise amount")
 MERCH_ALIASES = ("total merchandise amount", "total merchandise")      # header of the AMOUNT column: "Total Merchandise Amount"
 CARTON_END_TEXT = re.compile(r"^\s*\d+\s+OF\s+\d+\s*$", re.I)
 
@@ -125,7 +125,7 @@ def column_map(ws):
     # FIX: headers are compared without spaces, line breaks and punctuation ("Total Merchan\ndise" == "Total Merchandise")
     cz = lambda t: re.sub(r"[^a-z0-9]", "", str(t).lower())
     hdr = [cz(c.value) if c.value is not None else "" for c in ws[1]]
-    optional = {"adj", "carton_w", "carton_no", "unit_w", "cpo", "art", "crd", "mode"}
+    optional = {"adj", "carton_w", "carton_no", "unit_w", "cpo", "art", "crd", "mode", "podd"}
     cols, missing = {}, []
     for key, text in WANT.items():
         names = MERCH_ALIASES if key == "merch" else (text,)
@@ -190,9 +190,9 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                 return sv
         return v
     cartons = []
-    for k, label in (("art", "Article Number"), ("cpo", "Customer Number"), ("crd", "Customer Request Date (CRD)"), ("mode", "Shipment Method")):
+    for k, label in (("art", "Article Number"), ("podd", "PODD"), ("cpo", "Customer Number"), ("crd", "Customer Request Date (CRD)"), ("mode", "Shipment Method")):
         if k not in c:
-            notes.append(f"Column '{label}' not found in the packing plan -> { {'art': 'ART NO', 'cpo': 'CUSTOMER PO NO', 'crd': 'INV DATE', 'mode': 'MODE (the AIR-CC rule is not applied)'}[k] } left blank.")
+            notes.append(f"Column '{label}' not found in the packing plan -> { {'art': 'ART NO', 'cpo': 'CUSTOMER PO NO', 'crd': 'INV DATE', 'mode': 'MODE (the AIR-CC rule is not applied)', 'podd': 'PODD (memo)'}[k] } left blank.")
     if "unit_w" not in c:                            # FIX: tell the user once instead of 322 "unit weight is empty" lines
         heads = [str(x.value).strip() for x in ws[1] if x.value is not None and str(x.value).strip()]
         notes.append("No 'Weight' or 'NW./KGS.' column found in the packing plan -> N.W counted as 0 for every line. "
@@ -246,7 +246,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
             h = g(r, "hts")
             cur["lines"].append(dict(
                 po=int(po) if str(po).isdigit() else po, cus=g(r, "cus"),
-                cpo=_txt(g(r, "cpo")), art=_txt(g(r, "art")), mode=_txt(g(r, "mode")), crd=_date(g(r, "crd")), country=str(g(r, "country") or "").strip(),
+                cpo=_txt(g(r, "cpo")), art=_txt(g(r, "art")), mode=_txt(g(r, "mode")), crd=_date(g(r, "crd")), podd=_date(g(r, "podd")), country=str(g(r, "country") or "").strip(),
                 desc=str(g(r, "desc") or "").strip(),
                 hts=int(h) if isinstance(h, (int, float)) else h,
                 amount=amount, qty=int(q)))
@@ -317,7 +317,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
         nw = round(ct["nw"], 3)
         gw = round(ct["nw"] + (ct["cw"] or 0.0), 3)
         for i, ln in enumerate(ct["lines"]):
-            rows.append(dict(inv=no, mode=modes.get(ct["inv"]) or ln["mode"], date=ln["crd"], po=ln["po"], cpo=ln["cpo"], art=ln["art"], cus=ln["cus"], country=ln["country"], desc=ln["desc"],
+            rows.append(dict(inv=no, mode=modes.get(ct["inv"]) or ln["mode"], date=ln["crd"], podd=ln["podd"], po=ln["po"], cpo=ln["cpo"], art=ln["art"], cus=ln["cus"], country=ln["country"], desc=ln["desc"],
                              hts=ln["hts"], amount=ln["amount"], qty=ln["qty"],
                              nw=nw if i == 0 else None, gw=gw if i == 0 else None))
     if only:
@@ -365,9 +365,13 @@ def write_master(rows, out):
 def summarize(rows):
     inv = OrderedDict()
     for r in rows:
-        d = inv.setdefault(r["inv"], dict(inv=r["inv"], country=r["country"], mode=r.get("mode"), crd=None, po=0, qty=0, amount=0.0, nw=None, gw=None))
+        d = inv.setdefault(r["inv"], dict(inv=r["inv"], country=r["country"], mode=r.get("mode"), crd=None, podd=None, cus=r.get("cus"), po=0, qty=0, amount=0.0, nw=None, gw=None))
         if r.get("date") and (d["crd"] is None or r["date"] < d["crd"]):
             d["crd"] = r["date"]                      # earliest CRD of the invoice's PO lines
+        if r.get("podd") and (d["podd"] is None or r["podd"] < d["podd"]):
+            d["podd"] = r["podd"]                     # earliest PODD (memo)
+        if not d["cus"] and r.get("cus"):
+            d["cus"] = r["cus"]
         d["po"] += 1
         d["qty"] += r["qty"]
         d["amount"] = round(d["amount"] + r["amount"], 2)
