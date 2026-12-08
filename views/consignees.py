@@ -97,5 +97,10 @@ with tab_upload:
     res = st.session_state.get("si_result")
     if res:
         st.success(f"{res['total']} file(s): {res['added']} added, {res['replaced']} replaced, {res['unchanged']} unchanged, {res['failed']} failed.")
-        st.dataframe(pd.DataFrame([{"File": r["file"], "Result": r["status"], "Customer no.": r["customer_no"], "Country": r["country"],
-                                    "Name": r["name"], "Problem": r["error"]} for r in res["rows"]]), hide_index=True)
+        problems = [r for r in res["rows"] if r["status"] == "failed"]
+        if problems:                                    # the reason first: it used to sit in the last column, out of sight
+            st.error(f"{len(problems)} file(s) failed. Reason for each:")
+            for r in problems:
+                st.markdown(f"- **{r['file']}**: {r['error'] or 'no reason given'}")
+        st.dataframe(pd.DataFrame([{"File": r["file"], "Result": r["status"], "Problem": r["error"], "Customer no.": r["customer_no"],
+                                    "Country": r["country"], "Name": r["name"]} for r in res["rows"]]), hide_index=True)
