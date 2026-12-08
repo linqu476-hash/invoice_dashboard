@@ -15,6 +15,7 @@ XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 LOADING_TEMPLATE = "assets/LOADING_ADVICE_TEMPLATE.xlsx"   # optional: a previous Loading_Advise_*.xlsx (title block, styles, widths); without it a plain sheet is built
 MEMO_TEMPLATE = "assets/EXP_MEMO_TEMPLATE.xlsx"          # clean copy of EXP_MEMO_SC......xlsx (put it in the assets folder of the project)
+MEMO_MODE_SIZE = 16                                      # font size of the MODE value (Courier / AIR-CC ...) on every memo card
 MEMO_SLOTS = 80                                          # 10 memo cards x 8 bands per MEMO-PRINT OUT page = master rows 4..83
 MEMO_FWD = {"COURIER": "DHL-EX", "AIR-CC": "DGF"}        # FWD typed on the memo card by Mode (as in EXP_MEMO_SC260501-SC260525); other modes stay blank
 
@@ -91,6 +92,15 @@ def memo_files(template, summary, unchecked):
                 ft = copy(c.font)
                 ft.sz = max(9, round(18 * 9 / len(s["inv"]), 1))
                 c.font = ft
+        for row in pr.iter_rows():                                # MODE value of every card (formula reading MASTER SHEET column F): bigger font, shrink to fit so long modes stay inside the box
+            for c in row:
+                if isinstance(c.value, str) and c.value.startswith("=") and "'MASTER SHEET '!F" in c.value:
+                    ft = copy(c.font)
+                    ft.sz = MEMO_MODE_SIZE
+                    c.font = ft
+                    al = copy(c.alignment)
+                    al.shrink_to_fit = True
+                    c.alignment = al
         for i, s in enumerate(chunk):                             # APPLY C/O: = the row under FWD: on the card; value cell = same column as the FWD value
             pos = fwd.get(4 + i)
             if pos and s.get("coo") and "C/O" in str(pr.cell(pos[0] + 1, pos[1] - 2).value or "").upper():
