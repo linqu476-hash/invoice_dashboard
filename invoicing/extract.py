@@ -23,6 +23,7 @@ Usage
   python packing_to_master.py "Packing Plan.xlsx" -o MASTER_INVOICE.xlsx --invoices SC260458,SC260460
   python packing_to_master.py "Packing Plan.xlsx" -o MASTER_INVOICE.xlsx --sheet "Packing Plan on 19.10. rev3"
 """
+import threading
 import argparse
 import re
 import sys
@@ -151,6 +152,14 @@ def column_map(ws):
     return cols
 
 
+_ctx = threading.local()
+
+
+def set_force(invoices):
+    """Invoices ticked "build anyway" by the UI; used by every extract() call of THIS thread until changed (empty = none)."""
+    _ctx.force = set(invoices or ())
+
+
 def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUNT, min_usa_gw=MIN_USA_GW_KG, force=None):
     """Returns (rows, notes). rows are master rows; notes are warnings (text).
     only = build just these invoices; skip = leave these invoices out of the master (SC260458 skips SC260458 and its -1, -2 ... cartons).
@@ -158,6 +167,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
     min_usa_gw = USA invoices with a total G.W (kg) below this are not built (0 = check off).
     force = invoices ticked "build anyway": they are built even when below min_amount / min_usa_gw.
     The skipped small invoices are listed in notes and in extract.last_low."""
+    force = set(force or ()) | getattr(_ctx, "force", set())
     wb = openpyxl.load_workbook(path, data_only=False)
     try:
         wb, notes = presell.convert_workbook(wb, sheet)     # "Packing Plan Pre-sell" template -> packing plan layout first
