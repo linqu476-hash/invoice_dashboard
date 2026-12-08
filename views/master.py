@@ -14,6 +14,12 @@ MEMO_SLOTS = 80                                          # 10 memo cards x 8 ban
 MEMO_FWD = {"COURIER": "DHL-EX", "AIR-CC": "DGF"}        # FWD typed on the memo card by Mode (as in EXP_MEMO_SC260501-SC260525); other modes stay blank
 
 
+def _memo_mode(mode):
+    """Mode as written on the memo: the packing plan's 'Air Express' is called 'Courier' on the memo."""
+    mode = str(mode or "").strip()
+    return "Courier" if mode.upper() == "AIR EXPRESS" else mode
+
+
 def _inv_key(inv):
     base, _, n = inv.partition("-")
     return base, int(n) if n.isdigit() else 0
@@ -21,7 +27,7 @@ def _inv_key(inv):
 
 def memo_files(template, summary, unchecked):
     """EXP MEMO workbooks built from the ticked invoices of the check list.
-    Fills 'MASTER SHEET ' (NO, INVOICE NO, CUSTOMER NO., COUNTRY, PODD, MODE) - the MEMO-PRINT OUT cards read it by formula.
+    Fills 'MASTER SHEET ' (NO, INVOICE NO, CUSTOMER NO., COUNTRY, CRD, MODE; Air Express is written as Courier) - the MEMO-PRINT OUT cards read it by formula.
     80 invoices per workbook; more than that -> several workbooks. -> [(file name, bytes)]"""
     import io
     import openpyxl
@@ -39,8 +45,8 @@ def memo_files(template, summary, unchecked):
             ms.cell(r, 2).value = s["inv"]
             ms.cell(r, 3).value = cus
             ms.cell(r, 4).value = s["country"]
-            ms.cell(r, 5).value = s.get("podd")
-            ms.cell(r, 6).value = s.get("mode")
+            ms.cell(r, 5).value = s.get("crd") or s.get("podd")        # memo date = CRD (PODD only if the invoice has no CRD)
+            ms.cell(r, 6).value = _memo_mode(s.get("mode"))
             ms.cell(r, 5).number_format = "dd\\-mmm\\-yyyy"
         fwd = {}                                                  # master row -> card cell of FWD
         for row in pr.iter_rows():
@@ -49,7 +55,7 @@ def memo_files(template, summary, unchecked):
                 if isinstance(v, str) and v.startswith("=IF('MASTER SHEET '!B") and pr.cell(c.row, c.column - 1).value == "INV: ":
                     fwd[int(v.split("!B")[1].split("=")[0])] = (c.row + 5, c.column + 1)
         for i, s in enumerate(chunk):
-            f = MEMO_FWD.get(str(s.get("mode") or "").strip().upper())
+            f = MEMO_FWD.get(_memo_mode(s.get("mode")).upper())
             if f and 4 + i in fwd:
                 pr.cell(*fwd[4 + i]).value = f
         wb.calculation.fullCalcOnLoad = True
@@ -237,8 +243,8 @@ with tab_master:
             st.caption("No invoice is ticked, so there is nothing for the memo.")
         else:
             files = memo_files(tpl, summary_all, unchecked)
-            if any(not s.get("podd") for s in summary_all if s["inv"] not in unchecked):
-                st.caption("Some invoices have no PODD (no PODD column or empty cell in the packing plan): fill it on MASTER SHEET.")
+            if any(not (s.get("crd") or s.get("podd")) for s in summary_all if s["inv"] not in unchecked):
+                st.caption("Some invoices have no CRD (no CRD column or empty cell in the packing plan): fill the date on MASTER SHEET.")
             if len(files) == 1:
                 st.download_button(f"⬇ {files[0][0]}", files[0][1], file_name=files[0][0], mime=XLSX, key="dl_memo",
                                    help=f"{n_memo} invoices from the ticked check list, one memo card each.")
