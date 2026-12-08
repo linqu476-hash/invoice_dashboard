@@ -299,7 +299,8 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
         """Earliest CRD of the PO lines of this invoice (all cartons), or None."""
         ds = [l["crd"] for ct in cartons if ct["inv"] == inv for l in ct["lines"] if l["crd"]]
         return min(ds) if ds else None
-    extract.last_low = {k: dict(total=v[0], country=v[1], crd=inv_crd(k), mode=modes.get(k) or next(
+    extract.last_low = {k: dict(total=v[0], country=v[1], crd=inv_crd(k),
+                                cus=next((l["cus"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["cus"]), None), mode=modes.get(k) or next(
         (l["mode"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["mode"]), None)) for k, v in low.items()}
 
     # splits: 2nd carton of an invoice -> -1, 3rd -> -2 ...
