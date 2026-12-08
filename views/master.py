@@ -2,7 +2,7 @@
 import pandas as pd
 import streamlit as st
 
-from app_core import runner, theme
+from app_core import packing_uploads, runner, theme
 from invoicing import extract
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -12,8 +12,9 @@ tab_master, tab_transform = st.tabs(["Build master invoice", "Transform column n
 
 # ------------------------------------------------------------------ build the master
 with tab_master:
-    st.caption("Upload the packing plan. A **Packing Plan Pre-sell** file is converted to the packing plan layout automatically before the master is built.")
-    packing = st.file_uploader("Packing plan (.xlsx)", type=["xlsx"], key="master_packing")
+    st.caption("Upload one or more packing plans (or a .zip of them) and they are built into ONE master. "
+               "A **Packing Plan Pre-sell** file is converted to the packing plan layout automatically before the master is built.")
+    packing = st.file_uploader("Packing plan (.xlsx or .zip)", type=["xlsx", "zip"], accept_multiple_files=True, key="master_packing_multi")
     c1, c2 = st.columns(2)
     sheet = c1.text_input("Sheet name (optional)", help="Default: the first sheet that has the INV.NO. and PO Number headers.")
     skip = c2.text_input("Invoice skip build master invoice (optional)", placeholder="SC260458",
@@ -24,17 +25,29 @@ with tab_master:
                     f"- A USA invoice with a total G.W below **{extract.MIN_USA_GW_KG:,.0f} KG** is not built.\n"
                     "- Mode **AIR-CC** is always built (the two checks above do not apply).\n"
                     "- Change the limits at the top of `invoicing/extract.py`.")
-    if st.button("Build master invoice", type="primary", disabled=packing is None):
+    if st.button("Build master invoice", type="primary", disabled=not packing):
         st.session_state.pop("master_run", None)
         try:
-            with st.spinner("Reading the packing plan ..."):
-                st.session_state["master_run"] = runner.build_master(packing.getvalue(), packing.name, sheet.strip() or None, skip)
+            with st.spinner(f"Reading {len(packing)} file(s) ..."):
+                st.session_state["master_run"] = packing_uploads.build_master_multi(
+                    [(f.name, f.getvalue()) for f in packing], sheet.strip() or None, skip)
         except Exception as e:
             st.error(f"Could not build the master invoice: {e}")
 
     m = st.session_state.get("master_run")
     if m:
         st.divider()
+        files = m.get("files", [])
+        failed = [x for x in files if x["status"] != "ok"]
+        if len(files) > 1 or failed:
+            st.markdown("##### Files")
+            st.dataframe(pd.DataFrame([{"File": x["file"], "Status": "OK" if x["status"] == "ok" else "Not added", "Invoices": x["invoices"],
+                                        "PO lines": x["lines"], "Reason": x["error"]} for x in files]), hide_index=True)
+            if failed and m["master"]:
+                st.warning(f"{len(failed)} of {len(files)} file(s) were not added. The master below has the other {len(files) - len(failed)}.")
+        if not m["master"]:
+            st.error("No master invoice was built. See the reason for each file above.")
+    if m and m["master"]:
         cols = st.columns(4)
         for col, (label, value) in zip(cols, [("PO lines", f"{m['rows']:,}"), ("Pieces", f"{m['qty']:,}"),
                                               ("Amount (USD)", f"{m['amount']:,.2f}"), ("Invoices / cartons", f"{len(m['summary'])} ({m['splits']} split)")]):
@@ -46,7 +59,8 @@ with tab_master:
         d1, d2, d3 = st.columns(3)
         d1.download_button("⬇ MASTER_INVOICE.xlsx", m["master"], file_name="MASTER_INVOICE.xlsx", mime=XLSX, type="primary", key="dl_master")
         if m["converted"]:
-            d2.download_button("⬇ Converted packing plan", m["converted"], file_name="PACKING_PLAN_CONVERTED.xlsx", mime=XLSX, key="dl_converted")
+            d2.download_button("⬇ Converted packing plan" + ("s" if m["converted_name"].endswith(".zip") else ""), m["converted"],
+                               file_name=m["converted_name"], mime="application/zip" if m["converted_name"].endswith(".zip") else XLSX, key="dl_converted")
         if d3.button("Build the invoices from this master →"):
             st.session_state["master_handoff"] = dict(data=m["master"], source=f"MASTER_INVOICE ({m['source']})")
             st.session_state.pop("run", None)
