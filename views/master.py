@@ -27,6 +27,14 @@ def _fwd(name):
     return FWD_SHORT.get(name.upper(), name)
 
 
+MEMO_COUNTRY = {"UNITED KINGDOM": "UK", "UNITED STATES": "USA"}   # country as written on the memo
+
+
+def _memo_country(country):
+    c = " ".join(str(country or "").split())
+    return MEMO_COUNTRY.get(c.upper(), c)
+
+
 def _memo_mode(mode):
     """Mode as written on the memo: the packing plan's 'Air Express' is called 'Courier' on the memo."""
     mode = str(mode or "").strip()
@@ -59,7 +67,7 @@ def memo_files(template, summary, unchecked):
             ms.cell(r, 1).value = start + i + 1
             ms.cell(r, 2).value = s["inv"]
             ms.cell(r, 3).value = cus
-            ms.cell(r, 4).value = s["country"]
+            ms.cell(r, 4).value = _memo_country(s["country"])
             ms.cell(r, 5).value = s.get("crd") or s.get("podd")        # memo date = CRD (PODD only if the invoice has no CRD)
             ms.cell(r, 6).value = _memo_mode(s.get("mode"))
             ms.cell(r, 7).value = _fwd(s.get("fwd")) or None           # WAREHOUSE = FWD NAME (DHL EXPRESS -> DHL EX)
