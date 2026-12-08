@@ -252,14 +252,20 @@ with tab_master:
         if tpl is None:
             up = st.file_uploader(f"Memo template ({MEMO_TEMPLATE} not found) - upload EXP_MEMO_TEMPLATE.xlsx", type=["xlsx"], key="memo_tpl")
             tpl = up.getvalue() if up else None
-        n_memo = len([s for s in summary_all if s["inv"] not in unchecked])
+        memo_items = list(summary_all)
+        small = {k: v for k, v in low_all.items() if k not in by_inv}      # skipped as too small and not built: no master line, but they still ship
+        if small and st.checkbox(f"Add the {len(small)} skipped small invoice(s) to the memo", value=True, key="memo_small",
+                                 help="They are not in the master invoice, but they get a memo card (customer no, country, CRD, mode, FWD, COO)."):
+            memo_items += [dict(inv=k, country=v.get("country"), cus=v.get("cus"), fwd=v.get("fwd"), coo=v.get("coo"),
+                                mode=v.get("mode"), crd=v.get("crd"), podd=None) for k, v in small.items()]
+        n_memo = len([s for s in memo_items if s["inv"] not in unchecked])
         if tpl is None:
             st.caption("Memo needs the template first.")
         elif not n_memo:
             st.caption("No invoice is ticked, so there is nothing for the memo.")
         else:
-            files = memo_files(tpl, summary_all, unchecked)
-            if any(not (s.get("crd") or s.get("podd")) for s in summary_all if s["inv"] not in unchecked):
+            files = memo_files(tpl, memo_items, unchecked)
+            if any(not (s.get("crd") or s.get("podd")) for s in memo_items if s["inv"] not in unchecked):
                 st.caption("Some invoices have no CRD (no CRD column or empty cell in the packing plan): fill the date on MASTER SHEET.")
             if len(files) == 1:
                 st.download_button(f"⬇ {files[0][0]}", files[0][1], file_name=files[0][0], mime=XLSX, key="dl_memo",
