@@ -49,7 +49,9 @@ def memo_files(template, summary, unchecked):
         for i, s in enumerate(chunk):
             r = 4 + i
             cus = s.get("cus")
-            cus = int(cus) if str(cus or "").strip().isdigit() else cus
+            cus = str(cus).strip() if cus is not None else None
+            if cus and cus.isdigit() and not cus.startswith("0"):
+                cus = int(cus)                                   # 117 stays a number; 000035 stays text so the zeros are kept
             ms.cell(r, 1).value = start + i + 1
             ms.cell(r, 2).value = s["inv"]
             ms.cell(r, 3).value = cus
