@@ -151,11 +151,12 @@ def column_map(ws):
     return cols
 
 
-def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUNT, min_usa_gw=MIN_USA_GW_KG):
+def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUNT, min_usa_gw=MIN_USA_GW_KG, force=None):
     """Returns (rows, notes). rows are master rows; notes are warnings (text).
     only = build just these invoices; skip = leave these invoices out of the master (SC260458 skips SC260458 and its -1, -2 ... cartons).
     min_amount = invoices with a total amount below this (USD) are not built, except UK / AUSTRALIA / SOUTH AFRICA (0 = check off).
     min_usa_gw = USA invoices with a total G.W (kg) below this are not built (0 = check off).
+    force = invoices ticked "build anyway": they are built even when below min_amount / min_usa_gw.
     The skipped small invoices are listed in notes and in extract.last_low."""
     wb = openpyxl.load_workbook(path, data_only=False)
     try:
@@ -267,6 +268,9 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
     for inv, tot in totals.items():
         country = next((l["country"] for ct in cartons if ct["inv"] == inv for l in ct["lines"] if l["country"]), "")
         cu = country.strip().upper()
+        if force and inv in force:                     # ticked "build anyway" in the UI
+            notes.append(f"{inv}: ticked to build anyway (total ${tot:.2f}, G.W {gws[inv]:.2f} KG).")
+            continue
         if presell.is_air_cc(modes.get(inv)):          # mode AIR-CC: master invoice must be created, whatever the amount / weight
             would_skip = (min_amount and tot < min_amount and cu not in ALWAYS_BUILD_COUNTRIES) or \
                          (min_usa_gw and cu in USA_COUNTRIES and gws[inv] < min_usa_gw)
@@ -281,7 +285,12 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
         elif min_usa_gw and cu in USA_COUNTRIES and gws[inv] < min_usa_gw:
             low[inv] = (tot, country)
             notes.append(f"{inv} ({country}): total G.W {gws[inv]:.2f} KG is below {min_usa_gw:g} KG -> no master invoice built (USA).")
-    extract.last_low = {k: dict(total=v[0], country=v[1]) for k, v in low.items()}
+    def inv_crd(inv):
+        """Earliest CRD of the PO lines of this invoice (all cartons), or None."""
+        ds = [l["crd"] for ct in cartons if ct["inv"] == inv for l in ct["lines"] if l["crd"]]
+        return min(ds) if ds else None
+    extract.last_low = {k: dict(total=v[0], country=v[1], crd=inv_crd(k), mode=modes.get(k) or next(
+        (l["mode"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["mode"]), None)) for k, v in low.items()}
 
     # splits: 2nd carton of an invoice -> -1, 3rd -> -2 ...
     seen, rows = {}, []
@@ -346,7 +355,9 @@ def write_master(rows, out):
 def summarize(rows):
     inv = OrderedDict()
     for r in rows:
-        d = inv.setdefault(r["inv"], dict(inv=r["inv"], country=r["country"], mode=r.get("mode"), po=0, qty=0, amount=0.0, nw=None, gw=None))
+        d = inv.setdefault(r["inv"], dict(inv=r["inv"], country=r["country"], mode=r.get("mode"), crd=None, po=0, qty=0, amount=0.0, nw=None, gw=None))
+        if r.get("date") and (d["crd"] is None or r["date"] < d["crd"]):
+            d["crd"] = r["date"]                      # earliest CRD of the invoice's PO lines
         d["po"] += 1
         d["qty"] += r["qty"]
         d["amount"] = round(d["amount"] + r["amount"], 2)
