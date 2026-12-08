@@ -14,6 +14,14 @@ MEMO_SLOTS = 80                                          # 10 memo cards x 8 ban
 MEMO_FWD = {"COURIER": "DHL-EX", "AIR-CC": "DGF"}        # FWD typed on the memo card by Mode (as in EXP_MEMO_SC260501-SC260525); other modes stay blank
 
 
+FWD_SHORT = {"DHL EXPRESS": "DHL EX"}                     # FWD NAME of the packing plan -> short word shown in the UI / on the memo
+
+
+def _fwd(name):
+    name = " ".join(str(name or "").split())
+    return FWD_SHORT.get(name.upper(), name)
+
+
 def _memo_mode(mode):
     """Mode as written on the memo: the packing plan's 'Air Express' is called 'Courier' on the memo."""
     mode = str(mode or "").strip()
@@ -55,7 +63,7 @@ def memo_files(template, summary, unchecked):
                 if isinstance(v, str) and v.startswith("=IF('MASTER SHEET '!B") and pr.cell(c.row, c.column - 1).value == "INV: ":
                     fwd[int(v.split("!B")[1].split("=")[0])] = (c.row + 5, c.column + 1)
         for i, s in enumerate(chunk):
-            f = s.get("fwd") or MEMO_FWD.get(_memo_mode(s.get("mode")).upper())   # FWD NAME of the packing plan; the mode table only when it is empty
+            f = _fwd(s.get("fwd")) or MEMO_FWD.get(_memo_mode(s.get("mode")).upper())   # FWD NAME of the packing plan; the mode table only when it is empty
             if f and 4 + i in fwd:
                 pr.cell(*fwd[4 + i]).value = f
         wb.calculation.fullCalcOnLoad = True
@@ -94,12 +102,12 @@ def checklist_xlsx(source, summary, low, force, unchecked):
         ws.auto_filter.ref = f"A4:{openpyxl.utils.get_column_letter(len(head))}{max(ws.max_row, 5)}"
 
     inc = sum(1 for s in summary if s["inv"] not in unchecked)
-    rows = [["Yes" if s["inv"] not in unchecked else "No", s["inv"], s["country"], str(s.get("cus") or ""), s.get("fwd") or "", fd(s.get("crd")), s.get("mode") or "", s["po"], s["qty"],
+    rows = [["Yes" if s["inv"] not in unchecked else "No", s["inv"], s["country"], str(s.get("cus") or ""), _fwd(s.get("fwd")), fd(s.get("crd")), s.get("mode") or "", s["po"], s["qty"],
              s["amount"], s["nw"], s["gw"], "", ""] for s in summary]
     sheet(wb.active, f"Master check list - {inc} of {len(summary)} invoices included", ["Include", "Invoice", "Country", "Customer No", "FWD Name", "CRD", "Mode", "PO lines",
           "Pieces", "Amount (USD)", "N.W", "G.W", "Checked", "Remark"], rows, [9, 14, 16, 13, 16, 12, 14, 9, 9, 14, 9, 9, 10, 28], {9: "#,##0.00"})
     wb.active.title = "Master"
-    rows = [["Yes" if k in force else "No", k, fd(v.get("crd")), v.get("mode") or "", v.get("total"), v.get("country"), str(v.get("cus") or ""), v.get("fwd") or "", ""] for k, v in low.items()]
+    rows = [["Yes" if k in force else "No", k, fd(v.get("crd")), v.get("mode") or "", v.get("total"), v.get("country"), str(v.get("cus") or ""), _fwd(v.get("fwd")), ""] for k, v in low.items()]
     sheet(wb.create_sheet("Skipped small"), f"Skipped as too small - {len(low)} invoices", ["Build anyway", "Invoice", "CRD", "Mode",
           "Total (USD)", "Country", "Customer No", "FWD Name", "Remark"], rows, [13, 14, 12, 14, 14, 18, 13, 16, 28], {4: "#,##0.00"})
     buf = io.BytesIO(); wb.save(buf)
@@ -193,13 +201,13 @@ with tab_master:
                     st.caption("Tick **Build anyway** for an invoice that must be built although it is below the minimum.")
                     d1 = pd.DataFrame([{"Build anyway": k in force, "Invoice": k, "CRD": fdate(v.get("crd")), "Mode": v.get("mode") or "",
                                         "Total (USD)": v.get("total"), "Country": v.get("country"),
-                                        "Customer No": str(v.get("cus") or ""), "FWD Name": v.get("fwd") or ""} for k, v in low_all.items()])
+                                        "Customer No": str(v.get("cus") or ""), "FWD Name": _fwd(v.get("fwd"))} for k, v in low_all.items()])
                     e1 = st.data_editor(d1, hide_index=True, key="chk_low", disabled=[c for c in d1.columns if c != "Build anyway"],
                                         column_config={"Build anyway": st.column_config.CheckboxColumn(),
                                                        "Total (USD)": st.column_config.NumberColumn(format="%.2f")})
             st.markdown("##### Invoices in the master")
             st.caption("Untick **Include** to leave an invoice (or just one carton, e.g. SC260544-1) out of the master.")
-            d2 = pd.DataFrame([{"Include": s["inv"] not in unchecked, "Invoice": s["inv"], "Country": s["country"], "Customer No": str(s.get("cus") or ""), "FWD Name": s.get("fwd") or "", "CRD": fdate(s.get("crd")),
+            d2 = pd.DataFrame([{"Include": s["inv"] not in unchecked, "Invoice": s["inv"], "Country": s["country"], "Customer No": str(s.get("cus") or ""), "FWD Name": _fwd(s.get("fwd")), "CRD": fdate(s.get("crd")),
                                 "Mode": s.get("mode") or "", "PO lines": s["po"], "Pieces": s["qty"], "Amount (USD)": s["amount"],
                                 "N.W": s["nw"], "G.W": s["gw"]} for s in summary_all])
             e2 = st.data_editor(d2, hide_index=True, key="chk_master", disabled=[c for c in d2.columns if c != "Include"],
