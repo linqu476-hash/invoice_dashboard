@@ -45,8 +45,14 @@ class PresellError(ValueError):
     pass
 
 
+# Header spellings that mean the same column: "INV.NO." = "Inv No." = "INV NO" = "inv. no" ; "PO Number" = "PO  number" = "PO-Number".
+# Case, spaces and dots are ignored for these two key columns (everything else is compared as before).
+_KEY_HEADERS = {"invno": "inv.no.", "ponumber": "po number"}
+
+
 def _n(v):
-    return " ".join(str(v).split()).lower() if v is not None else ""
+    s = " ".join(str(v).split()).lower() if v is not None else ""
+    return _KEY_HEADERS.get(re.sub(r"[^a-z0-9]", "", s), s)
 
 
 def headers(ws):

@@ -114,7 +114,7 @@ def find_sheet(wb, name=None):
             raise PackingError(f"Sheet '{name}' not found. Sheets: {wb.sheetnames}")
         return wb[name]
     for ws in wb.worksheets:
-        head = {str(c.value).strip().lower() for c in ws[1] if c.value}
+        head = {presell._n(c.value) for c in ws[1] if c.value}      # "Inv No." / "INV.NO." / "INV NO" all count
         if "inv.no." in head and "po number" in head:
             return ws
     raise PackingError("No sheet with the headers 'INV.NO.' and 'PO Number' in row 1.")
