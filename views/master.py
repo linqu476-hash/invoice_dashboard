@@ -66,6 +66,19 @@ def memo_files(template, summary, unchecked):
                 v = c.value
                 if isinstance(v, str) and v.startswith("=IF('MASTER SHEET '!B") and pr.cell(c.row, c.column - 1).value == "INV: ":
                     fwd[int(v.split("!B")[1].split("=")[0])] = (c.row + 5, c.column + 1)
+        from copy import copy
+        for fr, fc in fwd.values():                               # INV number cell of every card: shrink to fit, so SC260540-1 is not cut off by the country cell
+            c = pr.cell(fr - 5, fc - 1)
+            al = copy(c.alignment)
+            al.shrink_to_fit = True
+            c.alignment = al
+        for i, s in enumerate(chunk):                             # long invoice numbers (SC260540-12): smaller font too, whatever viewer opens the memo
+            pos = fwd.get(4 + i)
+            if pos and len(s["inv"]) > 9:
+                c = pr.cell(pos[0] - 5, pos[1] - 1)
+                ft = copy(c.font)
+                ft.sz = max(9, round(18 * 9 / len(s["inv"]), 1))
+                c.font = ft
         for i, s in enumerate(chunk):                             # APPLY C/O: = the row under FWD: on the card; value cell = same column as the FWD value
             pos = fwd.get(4 + i)
             if pos and s.get("coo") and "C/O" in str(pr.cell(pos[0] + 1, pos[1] - 2).value or "").upper():
