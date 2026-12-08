@@ -7,7 +7,7 @@ from pathlib import PurePosixPath
 
 from invoicing import shipmarks
 
-from . import security, store
+from . import security, store, xls_convert
 
 MAX_SI_FILES = 500                 # Excel files in one upload (zip members count)
 MAX_SI_BYTES = 20 * 1024 * 1024    # one Excel file
@@ -20,6 +20,12 @@ def _checked(display, base, content):
         security.check_upload(base, content, kinds=("xls", "xlsx"), max_bytes=MAX_SI_BYTES)
     except security.UploadRejected as e:
         return display, base, None, str(e)
+    if base.lower().endswith(".xls"):             # convert here, once: everything after this only reads .xlsx (no xlrd needed later)
+        try:
+            content = xls_convert.xls_to_xlsx(content, label=base[:80])
+        except xls_convert.ConvertError as e:
+            return display, base, None, str(e)
+        base = base[:-4] + ".xlsx"
     return display, base, content, None
 
 

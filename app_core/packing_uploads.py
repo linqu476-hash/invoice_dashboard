@@ -46,9 +46,7 @@ def read_packing_uploads(files, *, sheet=None, only=None, skip=None):
     with tempfile.TemporaryDirectory() as tmp:
         for i, (display, fname, data, err) in enumerate(items):
             res = dict(file=display, status="failed", lines=0, invoices=0, notes=[], error=err or "")
-            if not err and str(fname).lower().endswith(".xls"):
-                res["error"] = "Old .xls format: open it in Excel, save it as .xlsx and upload it again."
-            elif not err:
+            if not err:
                 path = os.path.join(tmp, _safe_name(i, fname))
                 with open(path, "wb") as f:
                     f.write(data)
