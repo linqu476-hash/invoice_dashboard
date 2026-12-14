@@ -47,6 +47,96 @@ def make_si(cus, name="Acme AG", street="Platz 1", city="1234 Zug", country="Swi
     return b.getvalue()
 
 
+def make_plan(with_doc=True, lines=None):
+    """Tiny SYNTHETIC packing plan: 1 invoice, 1 carton, 3 PO lines (qty 1, qty 1, qty 3), Total Document = Merchandise + surcharge."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    head = ["INV.NO.", "PO Number", "Gps Customer Number", "COUNTRY", "DESCRIPTION", "HTS CODE1:", "Price Per Unit",
+            "Ordered Quantity", "Total Merchandise Amount"] + (["Total Document Amount"] if with_doc else []) + ["CARTON NO.", "Customer Request Date (CRD)"]
+    ws.append(head)
+    lines = lines or [(4500000001, 15.85, 1, 15.85, 15.90), (4500000002, 20.46, 1, 20.46, 20.51), (4500000003, 17.37, 3, 52.11, 52.18)]
+    for po, price, q, merch, doc in lines:
+        ws.append(["SC900002", po, "999001", "UNITED KINGDOM", "UNISEX SHORTS", 6104630000, price, q, merch] + ([doc] if with_doc else []) + [None, datetime.datetime(2026, 12, 17)])
+    ws.append([None] * (len(head) - 2) + [1, None])                      # carton total row
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+class SurchargeTests(unittest.TestCase):
+    """SURCHARGE = Total Document Amount - Total Merchandise Amount: own master column; the Build option adds it to AMOUNT."""
+
+    def master(self, with_doc=True, lines=None):
+        from app_core import packing_uploads
+        return packing_uploads.build_master_multi([("plan.xlsx", make_plan(with_doc, lines))])
+
+    def prices(self, run):
+        """[(PO, qty, price, amount)] of the first invoice, in printed order."""
+        return [(l["po"], l["qty"], l["price"], l["amount"]) for g in run["result"]["invoices"][0]["groups"] for l in g["lines"]]
+
+    def test_master_has_surcharge_column_and_amount_unchanged(self):
+        m = self.master()
+        self.assertEqual((m["amount"], m["surcharge"]), (88.42, 0.17))
+        ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
+        self.assertEqual(ws.cell(1, 15).value, "SURCHARGE")
+        self.assertEqual([ws.cell(r, 10).value for r in (2, 3, 4)], [15.85, 20.46, 52.11])      # AMOUNT = merchandise
+        self.assertEqual([ws.cell(r, 15).value for r in (2, 3, 4)], [0.05, 0.05, 0.07])
+        self.assertTrue(runner.master_has_surcharge(m["master"]))
+        self.assertTrue(any("0.17" in n and "Add surcharge" in n for n in m["notes"]))
+
+    def test_plan_without_document_column(self):
+        m = self.master(with_doc=False)
+        self.assertEqual(m["surcharge"], 0.0)
+        self.assertTrue(any("SURCHARGE column of the master is empty" in n for n in m["notes"]))
+        self.assertEqual(m["amount"], 88.42)
+
+    def test_build_off_and_on(self):
+        fresh_db()
+        m = self.master()["master"]
+        off = runner.build_invoices(m, "MASTER_INVOICE.xlsx")
+        self.assertEqual(off["result"]["totals"]["amount"], 88.42)
+        self.assertFalse(off["result"]["surcharge"]["on"])
+        self.assertEqual(off["result"]["validation"]["differences"], [])
+        on = runner.build_invoices(m, "MASTER_INVOICE.xlsx", surcharge=True)
+        r = on["result"]
+        self.assertEqual(r["totals"]["amount"], 88.59)                                         # = sum of Total Document Amount
+        self.assertEqual((r["surcharge"]["on"], r["surcharge"]["lines"], r["surcharge"]["amount"]), (True, 3, 0.17))
+        self.assertEqual(r["validation"]["differences"], [])                                  # master total (with surcharge) = invoice total
+        # all surcharges (0.05 + 0.05 + 0.07 = 0.17) are in the unit price of the FIRST PO line, the other lines keep their price
+        self.assertEqual(self.prices(on), [("4500000001", 1, 16.02, 16.02), ("4500000002", 1, 20.46, 20.46), ("4500000003", 3, 17.37, 52.11)])
+        self.assertEqual([w for i in r["invoices"] for w in i["warnings"]], [])
+        again = runner.rebuild(on)
+        self.assertEqual(again["result"]["totals"]["amount"], 88.59)                           # rebuild keeps the option
+
+    def test_first_line_with_more_than_one_piece(self):
+        fresh_db()
+        lines = [(4500000011, 17.37, 3, 52.11, 52.18), (4500000012, 20.46, 1, 20.46, 20.51), (4500000013, 15.85, 1, 15.85, 15.90)]
+        run = runner.build_invoices(self.master(lines=lines)["master"], "m.xlsx", surcharge=True)
+        self.assertEqual(run["result"]["totals"]["amount"], 88.59)
+        # first line has 3 pcs: the first 1-piece line takes the whole surcharge, and a note says so
+        self.assertEqual(self.prices(run), [("4500000011", 3, 17.37, 52.11), ("4500000012", 1, 20.63, 20.63), ("4500000013", 1, 15.85, 15.85)])
+        self.assertTrue(any("because the first PO line 4500000011 has 3 pcs" in w for i in run["result"]["invoices"] for w in i["warnings"]))
+
+    def test_no_single_piece_line_splits_the_first_line(self):
+        fresh_db()
+        lines = [(4500000021, 17.37, 3, 52.11, 52.18), (4500000022, 10.00, 2, 20.00, 20.04)]
+        run = runner.build_invoices(self.master(lines=lines)["master"], "m.xlsx", surcharge=True)
+        self.assertEqual(run["result"]["totals"]["amount"], 72.22)
+        self.assertEqual(self.prices(run), [("4500000021", 2, 17.37, 34.74), ("", 1, 17.48, 17.48), ("4500000022", 2, 10.0, 20.0)])
+        self.assertTrue(any("split off the first PO line" in w for i in run["result"]["invoices"] for w in i["warnings"]))
+
+    def test_option_ignored_when_master_has_no_surcharge_column(self):
+        fresh_db()
+        wb = openpyxl.load_workbook(io.BytesIO(self.master()["master"]))
+        wb.active.delete_cols(15)                                                   # an older master: 14 columns, no SURCHARGE
+        b = io.BytesIO()
+        wb.save(b)
+        self.assertFalse(runner.master_has_surcharge(b.getvalue()))
+        run = runner.build_invoices(b.getvalue(), "old.xlsx", surcharge=True)
+        self.assertFalse(run["result"]["surcharge"]["on"])
+        self.assertEqual(run["result"]["totals"]["amount"], 88.42)
+
+
 class StoreTests(unittest.TestCase):
     def setUp(self):
         fresh_db()
