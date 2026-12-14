@@ -93,7 +93,7 @@ def show_run(run):
     if sr.get("on") and not sr.get("lines"):
         st.caption("Add surcharge was ticked, but no PO line of the master has a surcharge.")
     elif sr.get("on"):
-        st.info(f"Surcharge added: **{sr['amount']:+,.2f} USD** on {sr['lines']} PO line(s) (Total Document Amount − Total Merchandise Amount). "
+        st.info(f"Surcharge added: **{sr['amount']:+,.2f} USD** on {sr['lines']} PO line(s) (Total Document Amount − Total Merchandise Amount), added into the unit price of the first PO line of each invoice. "
                 "The Amount above includes it.")
     if r.get("merge", True):
         saved = r["master_invoices"] - t["invoices"]
@@ -213,9 +213,9 @@ with st.expander("Options"):
     _src = up.getvalue() if up else (handoff["data"] if handoff else None)
     _has_sur = bool(_src) and runner.master_has_surcharge(_src)
     add_sur = st.checkbox("Add surcharge (Total Document Amount − Total Merchandise Amount)", value=False, disabled=not _has_sur, key="build_surcharge",
-                          help="Adds the SURCHARGE column of the master to the AMOUNT of each PO line, so every invoice total equals the Total Document Amount "
-                               "of the packing plan. Off (default): invoices use Total Merchandise Amount only. "
-                               "A surcharge on a line of more than 1 piece is listed under 'Check before sending' (unit price = amount / qty).")
+                          help="All surcharges (SURCHARGE column of the master) of an invoice are added together into the UNIT PRICE of the first PO line of that invoice, "
+                               "so every invoice total equals the Total Document Amount of the packing plan. Off (default): Total Merchandise Amount only. "
+                               "If the first PO line has more than 1 piece, a PO line with 1 piece takes it (or 1 piece is split off) and a note is shown under 'Check before sending'.")
     if _src and not _has_sur:
         st.caption("This master has no SURCHARGE column. Make it again on **Packing plan to master** from a packing plan that has the Total Document Amount column.")
     tpl = st.file_uploader("Invoice template (optional, default: assets/invoice_template.xlsx)", type=["xlsx"], key="build_template")
