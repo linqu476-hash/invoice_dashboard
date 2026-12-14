@@ -17,7 +17,7 @@ How the packing plan is read
     G.W  = N.W + CARTON WEIGHT of that carton            (both are written on the carton's first row)
   * AMOUNT = column "Total Merchandise" of the PO line only (no calculation, no "Total Document", no subtotal rows)
   * SURCHARGE = "Total Document Amount" - "Total Merchandise Amount" of the PO line (own master column, AMOUNT is NOT changed;
-    the "Add surcharge" option of the Build invoices page adds the invoice's surcharges into the unit price of its first PO line; empty when the
+    the "Add surcharge" option of the Build invoices page adds the TOTAL surcharge into the unit price of the first PO line of the first invoice; empty when the
     packing plan has no "Total Document Amount" column)
   * INV DATE = Customer Request Date (CRD) of the PO line
 
@@ -350,7 +350,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
             if hit:
                 notes.append(f"Surcharge (Total Document Amount - Total Merchandise Amount) found on {len(hit)} of {len(rows)} PO lines: "
                              f"{round(sum(r['surcharge'] for r in hit), 2):+.2f} USD, written to the SURCHARGE column. AMOUNT is Total Merchandise; "
-                             f"tick 'Add surcharge' on the Build invoices page to add it into the unit price of the first PO line of each invoice.")
+                             f"tick 'Add surcharge' on the Build invoices page to add the total into the unit price of the first PO line of the first invoice.")
             for r in hit:
                 if r["surcharge"] < 0:
                     notes.append(f"{r['inv']} PO {r['po']}: surcharge {r['surcharge']:.2f} is NEGATIVE (Total Document Amount is lower than Total Merchandise Amount).")
