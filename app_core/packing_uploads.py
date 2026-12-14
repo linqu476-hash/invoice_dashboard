@@ -92,7 +92,8 @@ def build_master_multi(files, sheet=None, skip=None, only=None):
     ok = [x["file"] for x in res if x["status"] == "ok"]
     out = dict(files=res, rows=len(rows), qty=sum(x["qty"] for x in rows), amount=round(sum(x["amount"] for x in rows), 2),
                summary=[], splits=0, converted=None, converted_name=None, skipped=sorted(_names(skip) or []),
-               master=None, source=ok[0] if len(ok) == 1 else f"{len(ok)} files", notes=r["notes"], low=r["low"])
+               master=None, source=ok[0] if len(ok) == 1 else f"{len(ok)} files", notes=r["notes"], low=r["low"],
+               surcharge=round(sum(x.get("surcharge") or 0.0 for x in rows), 2))
     if not rows:
         return out
     out["summary"] = ptm.summarize(rows)

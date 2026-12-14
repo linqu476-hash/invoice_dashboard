@@ -61,7 +61,8 @@ def build_master(packing_bytes, filename, sheet=None, skip_text=""):
         summary = extract.summarize(rows)
         return dict(master=out.read_bytes(), converted=Path(converted).read_bytes() if converted else None,
                     rows=len(rows), qty=sum(r["qty"] for r in rows), notes=notes, summary=summary,
-                    amount=round(sum(s["amount"] for s in summary), 2), skipped=sorted(skip) if skip else [],
+                    amount=round(sum(s["amount"] for s in summary), 2),
+                    surcharge=round(sum(r.get("surcharge") or 0.0 for r in rows), 2), skipped=sorted(skip) if skip else [],
                     low=dict(getattr(extract.extract, "last_low", {}) or {}), source=filename,
                     splits=sum(1 for s in summary if "-" in s["inv"]))
 
@@ -94,14 +95,27 @@ def check_lines(result):
     return lines + [validation.describe(i) for i in v.get("issues", [])], list(v.get("differences", []))
 
 
-def _build(master_bytes, template_bytes, merge, hide_content, progress=None):
+def master_has_surcharge(master_bytes):
+    """True when the master has a SURCHARGE column (masters made on 'Packing plan to master' from a plan with Total Document Amount)."""
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(master_bytes), read_only=True)
+        try:
+            head = next(wb.active.iter_rows(min_row=1, max_row=1, values_only=True), ())
+        finally:
+            wb.close()
+        return any(str(h).strip().upper() == "SURCHARGE" for h in head if h)
+    except Exception:
+        return False
+
+
+def _build(master_bytes, template_bytes, merge, hide_content, progress=None, surcharge=False):
     say = progress or (lambda fraction, text: None)
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp)
         master = d / "master.xlsx"
         master.write_bytes(master_bytes)
         say(0.02, "Checking the master workbook ...")
-        rep = validation.validate_master(master)        # stop BEFORE building when the workbook cannot give correct documents
+        rep = validation.validate_master(master, surcharge)        # stop BEFORE building when the workbook cannot give correct documents
         if rep.errors:
             raise InvalidMaster([validation.describe(i) for i in rep.errors])
         if template_bytes:
@@ -112,29 +126,30 @@ def _build(master_bytes, template_bytes, merge, hide_content, progress=None):
         out = d / "output"
         say(0.06, "Master is valid. Building the invoices ...")
         result = engine.process(master, template, None, None, out, store.consignee_table(),
-                                hide_comp=(True if hide_content else None), merge=merge, marks=store.marks_table(),
+                                hide_comp=(True if hide_content else None), merge=merge, marks=store.marks_table(), surcharge=surcharge,
                                 progress=lambda fraction, text: say(0.06 + 0.86 * fraction, text))
         result["validation"] = _validation_block(rep, result["totals"])
         files = {p.name: p.read_bytes() for p in sorted(out.iterdir()) if p.is_file()}
         return result, files, rep
 
 
-def build_invoices(master_bytes, master_name, template_bytes=None, merge=True, hide_content=False, progress=None):
+def build_invoices(master_bytes, master_name, template_bytes=None, merge=True, hide_content=False, progress=None, surcharge=False):
     """Validate the master, build every invoice. Returns the 'run' dict kept in the session:
     result (engine output + validation), files {name: bytes}, report_pdf (bytes), validation_csv (text), and what is needed to build again."""
     timing = _clock()
     _check_size(master_name, master_bytes)
     if template_bytes:
         _check_size("template", template_bytes)
-    result, files, rep = _build(master_bytes, template_bytes, merge, hide_content, progress)
-    return _finish(dict(master_bytes=master_bytes, template_bytes=template_bytes, merge=merge, hide_content=hide_content,
+    surcharge = bool(surcharge) and master_has_surcharge(master_bytes)        # no SURCHARGE column: nothing to add
+    result, files, rep = _build(master_bytes, template_bytes, merge, hide_content, progress, surcharge)
+    return _finish(dict(master_bytes=master_bytes, template_bytes=template_bytes, merge=merge, hide_content=hide_content, surcharge=surcharge,
                         run_id=uuid.uuid4().hex), result, files, master_name, built=None, timing=timing, progress=progress)
 
 
 def rebuild(run, progress=None):
     """Build the invoices of a finished run again with the consignees / shipping marks saved NOW."""
     timing = _clock()
-    result, files, _ = _build(run["master_bytes"], run["template_bytes"], run["merge"], run["hide_content"], progress)
+    result, files, _ = _build(run["master_bytes"], run["template_bytes"], run["merge"], run["hide_content"], progress, run.get("surcharge", False))
     return _finish(dict(run), result, files, run["result"]["master_name"], built=date.today().isoformat(), timing=timing, progress=progress)
 
 
