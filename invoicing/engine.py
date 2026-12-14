@@ -580,13 +580,17 @@ def read_master(path, surcharge=False):
         opt = lambda k: (str(row[ix[k]]).strip() if k in ix and row[ix[k]] not in (None, "") else None)
         sur = (_num(g("SURCHARGE")) or 0.0) if use_sur else 0.0
         raw = dict(po=str(g("PO NO")), desc=clean_desc(g("DESCRIPTION")), hts=hts10(g("HTS CODE")),
-                   amt=round(float(g("AMOUNT")) + sur, 2), qty=int(g("QTY")),
+                   amt=float(g("AMOUNT")), qty=int(g("QTY")),
                    cpo=opt("CUSTOMER PO NO"), art=opt("ART NO"))
         if abs(sur) >= 0.005:
-            raw["sur"] = round(sur, 2)                 # kept on the line: process() reports it (lines of more than 1 piece)
+            raw["sur"] = round(sur, 2)                 # only kept on the line: apply_invoice_surcharge() adds the invoice's surcharges to ONE unit price
         new_rows, n_sets = expand_set(raw)             # BABIES SETS / UNISEX SETS(T-SHIRT +SHORTS) -> invoice lines
         if n_sets:
             for x in new_rows: x["set"] = True         # set lines never take or give a surcharge (apply_surcharges)
+            for i, x in enumerate(new_rows):           # the surcharge of a set is counted once, not on every split line
+                x.pop("sur", None)
+                if i == 0 and abs(sur) >= 0.005:
+                    x["sur"] = round(sur, 2)
         inv["raw"].append(raw); inv["rows"].extend(dict(x) for x in new_rows); inv["sets"] += n_sets
         d = fmt_date(row[ix["INV DATE"]]) if "INV DATE" in ix else None
         if d and d not in inv["dates"]: inv["dates"].append(d)
@@ -1052,18 +1056,43 @@ def file_stem(base, fam):
     parts = [base] + [re.sub(r'[\\/:*?"<>|]+', "-", " ".join(x.split())).strip() for x in (country, mode) if x]
     return "_".join(parts)
 
-def surcharge_report(invs):
-    """After the surcharge was added: (number of PO lines, total) and a note on every invoice that has a surcharge on a line of more than
-    1 piece (its unit price is amount / qty, no longer the packing plan price). Notes are shown as warnings of the invoice."""
+def apply_invoice_surcharge(invs):
+    """OPTIONAL surcharge (Add surcharge on the Build invoices page). The surcharges (Total Document - Total Merchandise) of ALL PO lines of
+    an invoice are added together and put into the UNIT PRICE of the FIRST PO line of that invoice, so the invoice total = Total Document Amount.
+      * first PO line has qty 1                      -> its price = old price + surcharge  (no warning);
+      * first PO line has more than 1 piece          -> a qty 1 PO line of the same invoice takes it (first one found); a note says which;
+      * no qty 1 line in the invoice                 -> the first line is split: (qty - 1) pcs at the old price + 1 pc at (old price + surcharge)
+                                                        (same layout as other split lines), with a note.
+    SET lines are never chosen. Returns (number of PO lines that had a surcharge, total surcharge). The notes are shown as warnings of the invoice."""
     n, tot = 0, 0.0
     for no, inv in invs.items():
-        for r in inv["rows"]:
-            s = r.get("sur")
-            if not s:
-                continue
-            n, tot = n + 1, round(tot + s, 2)
-            if r["qty"] > 1 and not r.get("set") and not r.get("cont"):
-                inv.setdefault("notes", []).append(f"{no}: surcharge {s:+.2f} added to PO {r['po']} ({r['qty']} pcs): unit price is amount / qty, not the packing plan price")
+        rows = inv["rows"]
+        S = round(sum(r.get("sur") or 0.0 for r in rows), 2)
+        n += sum(1 for r in rows if r.get("sur"))
+        tot = round(tot + S, 2)
+        for r in rows:
+            r.pop("sur", None)
+        if abs(S) < 0.005:
+            continue
+        notes = inv.setdefault("notes", [])
+        cand = [r for r in rows if not r.get("set") and not r.get("cont")]
+        if not cand:                                   # only SET lines: the first line takes it (price may get more than 2 decimals)
+            rows[0]["amt"] = round(rows[0]["amt"] + S, 2)
+            notes.append(f"{no}: surcharge {S:+.2f} added to PO {rows[0]['po']} (a SET line): check its unit price")
+            continue
+        first = cand[0]
+        one = next((r for r in cand if r["qty"] == 1), None)
+        if one is first:
+            first["amt"] = round(first["amt"] + S, 2)
+        elif one is not None:
+            one["amt"] = round(one["amt"] + S, 2)
+            notes.append(f"{no}: surcharge {S:+.2f} added to the unit price of PO {one['po']} (1 pc), because the first PO line {first['po']} has {first['qty']} pcs")
+        else:
+            unit = round(first["amt"] / first["qty"], 2)
+            extra = dict(first); extra.update(qty=1, amt=round(unit + S, 2), cont=True)
+            first["qty"] -= 1; first["amt"] = round(unit * first["qty"], 2)
+            rows.insert(rows.index(first) + 1, extra)
+            notes.append(f"{no}: surcharge {S:+.2f} added to the unit price of 1 pc split off the first PO line {first['po']} ({unit + S:.2f}); no PO line with 1 piece in this invoice")
     return n, tot
 
 def process(master, template, packing, date_txt, outdir, consignees=None, hide_comp=None, merge=True, marks=None, progress=None, surcharge=False):
@@ -1081,7 +1110,7 @@ def process(master, template, packing, date_txt, outdir, consignees=None, hide_c
     if merge:
         invs = merge_cartons(invs, hide_comp)
     apply_surcharges(invs, pack)
-    sur_lines, sur_total = surcharge_report(invs) if surcharge else (0, 0.0)                       # surcharge lines: price stays the plan price, surcharge goes to a qty 1 line
+    sur_lines, sur_total = apply_invoice_surcharge(invs) if surcharge else (0, 0.0)                       # surcharge lines: price stays the plan price, surcharge goes to a qty 1 line
     h = _Collect(); log.addHandler(h)
     try:
         res, files, wb_all = [], [], openpyxl.load_workbook(template)
