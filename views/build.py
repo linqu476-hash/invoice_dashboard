@@ -89,6 +89,12 @@ def show_run(run):
         why = [f"{n} {label}" for n, label in ((sc["missing_consignee"], "consignee missing"), (sc["line_limit"], "near / over the line limit"),
                                               (sc["warnings"], "with warnings")) if n]
         st.caption("Pending because of: " + ", ".join(why) + " (one invoice can be in more than one group).")
+    sr = r.get("surcharge") or {}
+    if sr.get("on") and not sr.get("lines"):
+        st.caption("Add surcharge was ticked, but no PO line of the master has a surcharge.")
+    elif sr.get("on"):
+        st.info(f"Surcharge added: **{sr['amount']:+,.2f} USD** on {sr['lines']} PO line(s) (Total Document Amount − Total Merchandise Amount). "
+                "The Amount above includes it.")
     if r.get("merge", True):
         saved = r["master_invoices"] - t["invoices"]
         st.write(f"**{r['master_invoices']} cartons became {t['invoices']} invoice{'s' if t['invoices'] != 1 else ''}**"
@@ -204,6 +210,14 @@ with st.expander("Options"):
                              "Woven and knitted are never combined; invoices with SET lines are never merged.")
     hide_content = st.checkbox("Remove content line from the next groups",
                                help="The first group keeps its composition line, the next groups lose it and groups are description + HTS code only.")
+    _src = up.getvalue() if up else (handoff["data"] if handoff else None)
+    _has_sur = bool(_src) and runner.master_has_surcharge(_src)
+    add_sur = st.checkbox("Add surcharge (Total Document Amount − Total Merchandise Amount)", value=False, disabled=not _has_sur, key="build_surcharge",
+                          help="Adds the SURCHARGE column of the master to the AMOUNT of each PO line, so every invoice total equals the Total Document Amount "
+                               "of the packing plan. Off (default): invoices use Total Merchandise Amount only. "
+                               "A surcharge on a line of more than 1 piece is listed under 'Check before sending' (unit price = amount / qty).")
+    if _src and not _has_sur:
+        st.caption("This master has no SURCHARGE column. Make it again on **Packing plan to master** from a packing plan that has the Total Document Amount column.")
     tpl = st.file_uploader("Invoice template (optional, default: assets/invoice_template.xlsx)", type=["xlsx"], key="build_template")
 
 if st.button("Build invoices", type="primary", disabled=(up is None and not handoff)):
@@ -212,7 +226,7 @@ if st.button("Build invoices", type="primary", disabled=(up is None and not hand
     try:
         tpl_bytes = tpl.getvalue() if tpl else None
         st.session_state["run"] = _with_progress("Building the invoices ...",
-                                                 lambda on_progress: runner.build_invoices(data, name, tpl_bytes, merge, hide_content, progress=on_progress))
+                                                 lambda on_progress: runner.build_invoices(data, name, tpl_bytes, merge, hide_content, progress=on_progress, surcharge=add_sur))
     except runner.InvalidMaster as e:                       # nothing was generated: every problem with its row
         st.error("Could not build the invoices: the master workbook has problems. Fix them and upload it again.")
         for p in e.problems:

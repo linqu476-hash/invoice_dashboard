@@ -205,6 +205,9 @@ with tab_master:
         for col, (label, value) in zip(cols, [("PO lines", f"{m['rows']:,}"), ("Pieces", f"{m['qty']:,}"),
                                               ("Amount (USD)", f"{m['amount']:,.2f}"), ("Invoices / cartons", f"{len(m['summary'])} ({m['splits']} split)")]):
             col.metric(label, value)
+        if m.get("surcharge"):
+            st.info(f"The master has a SURCHARGE column: **{m['surcharge']:+,.2f} USD** (Total Document Amount − Total Merchandise Amount). "
+                    "The Amount above does not include it. Tick **Add surcharge** in the Options of the Build invoices page to add it.")
         if m["converted"]:
             st.info("Pre-sell packing plan detected: converted to the packing plan layout before the master was built.")
         if m["skipped"]:
