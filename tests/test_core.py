@@ -48,16 +48,21 @@ def make_si(cus, name="Acme AG", street="Platz 1", city="1234 Zug", country="Swi
 
 
 def make_plan(with_doc=True, lines=None):
-    """Tiny SYNTHETIC packing plan: 1 invoice, 1 carton, 3 PO lines (qty 1, qty 1, qty 3), Total Document = Merchandise + surcharge."""
+    """Tiny SYNTHETIC packing plan, 1 carton per invoice. lines = (PO, price, qty, merchandise, document[, invoice]); Total Document = Merchandise + surcharge."""
     wb = openpyxl.Workbook()
     ws = wb.active
     head = ["INV.NO.", "PO Number", "Gps Customer Number", "COUNTRY", "DESCRIPTION", "HTS CODE1:", "Price Per Unit",
             "Ordered Quantity", "Total Merchandise Amount"] + (["Total Document Amount"] if with_doc else []) + ["CARTON NO.", "Customer Request Date (CRD)"]
     ws.append(head)
     lines = lines or [(4500000001, 15.85, 1, 15.85, 15.90), (4500000002, 20.46, 1, 20.46, 20.51), (4500000003, 17.37, 3, 52.11, 52.18)]
-    for po, price, q, merch, doc in lines:
-        ws.append(["SC900002", po, "999001", "UNITED KINGDOM", "UNISEX SHORTS", 6104630000, price, q, merch] + ([doc] if with_doc else []) + [None, datetime.datetime(2026, 12, 17)])
-    ws.append([None] * (len(head) - 2) + [1, None])                      # carton total row
+    prev = None
+    for po, price, q, merch, doc, *inv in lines:
+        inv = inv[0] if inv else "SC900002"
+        if prev and inv != prev:
+            ws.append([None] * (len(head) - 2) + [1, None])                # carton total row of the previous invoice
+        prev = inv
+        ws.append([inv, po, "999001", "UNITED KINGDOM", "UNISEX SHORTS", 6104630000, price, q, merch] + ([doc] if with_doc else []) + [None, datetime.datetime(2026, 12, 17)])
+    ws.append([None] * (len(head) - 2) + [1, None])
     b = io.BytesIO()
     wb.save(b)
     return b.getvalue()
@@ -102,11 +107,21 @@ class SurchargeTests(unittest.TestCase):
         self.assertEqual(r["totals"]["amount"], 88.59)                                         # = sum of Total Document Amount
         self.assertEqual((r["surcharge"]["on"], r["surcharge"]["lines"], r["surcharge"]["amount"]), (True, 3, 0.17))
         self.assertEqual(r["validation"]["differences"], [])                                  # master total (with surcharge) = invoice total
-        # all surcharges (0.05 + 0.05 + 0.07 = 0.17) are in the unit price of the FIRST PO line, the other lines keep their price
+        # the TOTAL surcharge (0.05 + 0.05 + 0.07 = 0.17) is in the unit price of the FIRST PO line only, the other lines keep their price
         self.assertEqual(self.prices(on), [("4500000001", 1, 16.02, 16.02), ("4500000002", 1, 20.46, 20.46), ("4500000003", 3, 17.37, 52.11)])
         self.assertEqual([w for i in r["invoices"] for w in i["warnings"]], [])
         again = runner.rebuild(on)
         self.assertEqual(again["result"]["totals"]["amount"], 88.59)                           # rebuild keeps the option
+
+    def test_total_surcharge_goes_to_first_po_of_first_invoice_only(self):
+        fresh_db()
+        lines = [(4500000031, 15.85, 1, 15.85, 15.90), (4500000032, 20.46, 1, 20.46, 20.51), (4500000033, 10.00, 1, 10.00, 10.10, "SC900003")]
+        run = runner.build_invoices(self.master(lines=lines)["master"], "m.xlsx", surcharge=True)
+        inv = {i["no"]: [(l["po"], l["price"]) for g in i["groups"] for l in g["lines"]] for i in run["result"]["invoices"]}
+        self.assertEqual(inv, {"SC900002": [("4500000031", 16.05), ("4500000032", 20.46)], "SC900003": [("4500000033", 10.0)]})   # 0.05 + 0.05 + 0.10 = 0.20 in ONE price
+        self.assertEqual(run["result"]["totals"]["amount"], 46.51)
+        self.assertEqual(run["result"]["validation"]["differences"], [])
+        self.assertEqual([w for i in run["result"]["invoices"] for w in i["warnings"]], [])
 
     def test_first_line_with_more_than_one_piece(self):
         fresh_db()
