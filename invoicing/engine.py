@@ -561,7 +561,7 @@ def apply_surcharges(invs, pack):
                 inv["rows"].insert(i + 1, extra)
                 note([no], f"{no}: {what} {s:.2f} of PO {r['po']} split off as 1 pc ({base + s:.2f}); no qty 1 line found in any invoice")
 
-def read_master(path):
+def read_master(path, surcharge=False):
     ws = openpyxl.load_workbook(path, data_only=True).active
     hdr = [str(c.value).strip().upper() if c.value else "" for c in ws[1]]
     ix = {h: i for i, h in enumerate(hdr)}
@@ -569,6 +569,7 @@ def read_master(path):
     miss = [n for n in need if n not in ix]
     if miss:
         raise ValueError(f"MASTER_INVOICE is missing columns: {miss}")
+    use_sur = bool(surcharge) and "SURCHARGE" in ix       # OPTIONAL: AMOUNT + SURCHARGE (= Total Document - Total Merchandise of the packing plan)
     invs = OrderedDict()
     for row in ws.iter_rows(min_row=2, values_only=True):
         if not row[ix["INV NO"]]:
@@ -577,9 +578,12 @@ def read_master(path):
         inv = invs.setdefault(str(g("INV NO")).strip(), dict(rows=[], raw=[], sets=0, nw=None, gw=None, cus=set(), country=set(), dates=[], mode=set(),
                                                                      cartons=1, names=[str(g("INV NO")).strip()]))
         opt = lambda k: (str(row[ix[k]]).strip() if k in ix and row[ix[k]] not in (None, "") else None)
+        sur = (_num(g("SURCHARGE")) or 0.0) if use_sur else 0.0
         raw = dict(po=str(g("PO NO")), desc=clean_desc(g("DESCRIPTION")), hts=hts10(g("HTS CODE")),
-                   amt=float(g("AMOUNT")), qty=int(g("QTY")),
+                   amt=round(float(g("AMOUNT")) + sur, 2), qty=int(g("QTY")),
                    cpo=opt("CUSTOMER PO NO"), art=opt("ART NO"))
+        if abs(sur) >= 0.005:
+            raw["sur"] = round(sur, 2)                 # kept on the line: process() reports it (lines of more than 1 piece)
         new_rows, n_sets = expand_set(raw)             # BABIES SETS / UNISEX SETS(T-SHIRT +SHORTS) -> invoice lines
         if n_sets:
             for x in new_rows: x["set"] = True         # set lines never take or give a surcharge (apply_surcharges)
@@ -1048,7 +1052,21 @@ def file_stem(base, fam):
     parts = [base] + [re.sub(r'[\\/:*?"<>|]+', "-", " ".join(x.split())).strip() for x in (country, mode) if x]
     return "_".join(parts)
 
-def process(master, template, packing, date_txt, outdir, consignees=None, hide_comp=None, merge=True, marks=None, progress=None):
+def surcharge_report(invs):
+    """After the surcharge was added: (number of PO lines, total) and a note on every invoice that has a surcharge on a line of more than
+    1 piece (its unit price is amount / qty, no longer the packing plan price). Notes are shown as warnings of the invoice."""
+    n, tot = 0, 0.0
+    for no, inv in invs.items():
+        for r in inv["rows"]:
+            s = r.get("sur")
+            if not s:
+                continue
+            n, tot = n + 1, round(tot + s, 2)
+            if r["qty"] > 1 and not r.get("set") and not r.get("cont"):
+                inv.setdefault("notes", []).append(f"{no}: surcharge {s:+.2f} added to PO {r['po']} ({r['qty']} pcs): unit price is amount / qty, not the packing plan price")
+    return n, tot
+
+def process(master, template, packing, date_txt, outdir, consignees=None, hide_comp=None, merge=True, marks=None, progress=None, surcharge=False):
     """Build every invoice (+ packing list) and the combined workbook. Returns a JSON-friendly result dict.
     progress(fraction 0..1, text) is called after every invoice and every saved file (the page shows it while the build runs)."""
     import os, zipfile
@@ -1056,13 +1074,14 @@ def process(master, template, packing, date_txt, outdir, consignees=None, hide_c
     pack, crd = read_packing(packing)
     if not date_txt:                                   # only a fallback for a master without INV DATE
         date_txt = crd.strftime("%B %d , %Y").upper() if crd else None
-    invs = read_master(master)
+    invs = read_master(master, surcharge)
     if not invs:
         raise ValueError("MASTER_INVOICE has no data rows.")
     n_master = len(invs)
     if merge:
         invs = merge_cartons(invs, hide_comp)
-    apply_surcharges(invs, pack)                       # surcharge lines: price stays the plan price, surcharge goes to a qty 1 line
+    apply_surcharges(invs, pack)
+    sur_lines, sur_total = surcharge_report(invs) if surcharge else (0, 0.0)                       # surcharge lines: price stays the plan price, surcharge goes to a qty 1 line
     h = _Collect(); log.addHandler(h)
     try:
         res, files, wb_all = [], [], openpyxl.load_workbook(template)
@@ -1130,7 +1149,8 @@ def process(master, template, packing, date_txt, outdir, consignees=None, hide_c
         totals=dict(invoices=len(res), po_lines=sum(r["n_po"] for r in res), qty=sum(r["qty"] for r in res),
                     amount=round(sum(r["amount"] for r in res), 2), countries=len(by_country),
                     warnings=sum(len(r["warnings"]) for r in res)),
-        files=dict(combined=combined, zip=zip_name, items=files))
+        files=dict(combined=combined, zip=zip_name, items=files),
+        surcharge=dict(on=bool(surcharge), lines=sur_lines, amount=sur_total))
 
 def main():
     ap = argparse.ArgumentParser()

@@ -16,6 +16,9 @@ How the packing plan is read
             so it is added as it is, without multiplying by the quantity)
     G.W  = N.W + CARTON WEIGHT of that carton            (both are written on the carton's first row)
   * AMOUNT = column "Total Merchandise" of the PO line only (no calculation, no "Total Document", no subtotal rows)
+  * SURCHARGE = "Total Document Amount" - "Total Merchandise Amount" of the PO line (own master column, AMOUNT is NOT changed;
+    the "Add surcharge" option of the Build invoices page adds it to the AMOUNT when the invoices are built; empty when the
+    packing plan has no "Total Document Amount" column)
   * INV DATE = Customer Request Date (CRD) of the PO line
 
 Usage
@@ -40,7 +43,7 @@ except ImportError:
     import presell                        # run alone: python invoicing/extract.py
 
 MASTER_HEADER = ["INV NO", "INV DATE", "PO NO", "CUSTOMER PO NO", "ART NO", "CUS NO", "COUNTRY", "DESCRIPTION", "HTS CODE",
-                 "AMOUNT", "QTY", "N.W", "G.W", "MODE"]
+                 "AMOUNT", "QTY", "N.W", "G.W", "MODE", "SURCHARGE"]
 
 # An invoice whose TOTAL AMOUNT (all its cartons) is below MIN_INVOICE_AMOUNT USD is not built into the master invoice,
 # except for these destination countries, which are always built.
@@ -58,7 +61,8 @@ WANT = dict(inv="inv.no.", po="po number", cus="gps customer number", country="c
             hts="hts code1:", price="price per unit", adj="total adjustments", unit_w="weight",
             carton_w="carton weight", carton_no="carton no.",
             cpo="customer number", art="article number",
-            crd="customer request date (crd)", mode="shipment method", podd="podd", fwd="fwd name", coo="coo", merch="total merchandise amount")
+            crd="customer request date (crd)", mode="shipment method", podd="podd", fwd="fwd name", coo="coo", merch="total merchandise amount",
+            doc="total document amount")
 MERCH_ALIASES = ("total merchandise amount", "total merchandise")      # header of the AMOUNT column: "Total Merchandise Amount"
 CARTON_END_TEXT = re.compile(r"^\s*\d+\s+OF\s+\d+\s*$", re.I)
 
@@ -125,7 +129,7 @@ def column_map(ws):
     # FIX: headers are compared without spaces, line breaks and punctuation ("Total Merchan\ndise" == "Total Merchandise")
     cz = lambda t: re.sub(r"[^a-z0-9]", "", str(t).lower())
     hdr = [cz(c.value) if c.value is not None else "" for c in ws[1]]
-    optional = {"adj", "carton_w", "carton_no", "unit_w", "cpo", "art", "crd", "mode", "podd", "fwd", "coo"}
+    optional = {"adj", "carton_w", "carton_no", "unit_w", "cpo", "art", "crd", "mode", "podd", "fwd", "coo", "doc"}
     cols, missing = {}, []
     for key, text in WANT.items():
         names = MERCH_ALIASES if key == "merch" else (text,)
@@ -230,6 +234,11 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                 notes.append(f"Row {r} PO {po}: quantity or Total Merchandise is empty -> row skipped.")
                 continue
             amount = _money(merch)
+            sur = None                                                    # surcharge = Total Document - Total Merchandise (None: no such column / empty cell)
+            if "doc" in c:
+                doc = _num(wv(r, "doc"))
+                if doc is not None:
+                    sur = round(_money(doc) - amount, 2)
             raw_w = wv(r, "unit_w") if "unit_w" in c else None
             uw = _num(raw_w)
             if uw is None:
@@ -249,7 +258,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                 cpo=_txt(g(r, "cpo")), art=_txt(g(r, "art")), mode=_txt(g(r, "mode")), fwd=_txt(g(r, "fwd")), coo=_txt(g(r, "coo")), crd=_date(g(r, "crd")), podd=_date(g(r, "podd")), country=str(g(r, "country") or "").strip(),
                 desc=str(g(r, "desc") or "").strip(),
                 hts=int(h) if isinstance(h, (int, float)) else h,
-                amount=amount, qty=int(q)))
+                amount=amount, qty=int(q), surcharge=sur))
             continue
         # not a PO line: carton total (orange) or invoice total (green) rows
         no = g(r, "carton_no")
@@ -321,7 +330,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
         gw = round(ct["nw"] + (ct["cw"] or 0.0), 3)
         for i, ln in enumerate(ct["lines"]):
             rows.append(dict(inv=no, fwd=ln["fwd"], coo=ln["coo"], mode=modes.get(ct["inv"]) or ln["mode"], date=ln["crd"], podd=ln["podd"], po=ln["po"], cpo=ln["cpo"], art=ln["art"], cus=ln["cus"], country=ln["country"], desc=ln["desc"],
-                             hts=ln["hts"], amount=ln["amount"], qty=ln["qty"],
+                             hts=ln["hts"], amount=ln["amount"], qty=ln["qty"], surcharge=ln.get("surcharge"),
                              nw=nw if i == 0 else None, gw=gw if i == 0 else None))
     if only:
         found = {r["inv"].split("-")[0] for r in rows} | {r["inv"] for r in rows}
@@ -333,6 +342,18 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
         for want in skip:
             if want not in present and not any(want == f"{i}-{n}" for i in present for n in range(1, 50)):
                 notes.append(f"Invoice {want} to skip was not found in the packing plan.")
+    if rows:
+        if "doc" not in c:
+            notes.append("No 'Total Document Amount' column in the packing plan -> the SURCHARGE column of the master is empty.")
+        else:
+            hit = [r for r in rows if r.get("surcharge") and abs(r["surcharge"]) >= 0.005]
+            if hit:
+                notes.append(f"Surcharge (Total Document Amount - Total Merchandise Amount) found on {len(hit)} of {len(rows)} PO lines: "
+                             f"{round(sum(r['surcharge'] for r in hit), 2):+.2f} USD, written to the SURCHARGE column. AMOUNT is Total Merchandise; "
+                             f"tick 'Add surcharge' on the Build invoices page to add it to the invoices.")
+            for r in hit:
+                if r["surcharge"] < 0:
+                    notes.append(f"{r['inv']} PO {r['po']}: surcharge {r['surcharge']:.2f} is NEGATIVE (Total Document Amount is lower than Total Merchandise Amount).")
     if not rows:
         raise PackingError("No PO lines left to build: every invoice was skipped or is below the minimum amount / USA weight." if (skip or low)
                            else "No PO lines found in the packing plan.")
@@ -353,12 +374,12 @@ def write_master(rows, out):
             ws.append([])
         prev = r["inv"]
         ws.append([r["inv"], r["date"], r["po"], r["cpo"], r["art"], r["cus"], r["country"], r["desc"], r["hts"],
-                   r["amount"], r["qty"], r["nw"], r["gw"], r.get("mode")])
+                   r["amount"], r["qty"], r["nw"], r["gw"], r.get("mode"), r.get("surcharge")])
     for row in ws.iter_rows(min_row=2):
         row[11].number_format = row[12].number_format = "0.0##"
-        row[9].number_format = "0.00"
+        row[9].number_format = row[14].number_format = "0.00"
         row[1].number_format = "dd-mmm-yyyy"
-    for col, w in zip("ABCDEFGHIJKLMN", (13, 13, 13, 16, 10, 11, 16, 62, 15, 10, 7, 8, 8, 13)):
+    for col, w in zip("ABCDEFGHIJKLMNO", (13, 13, 13, 16, 10, 11, 16, 62, 15, 10, 7, 8, 8, 13, 11)):
         ws.column_dimensions[col].width = w
     ws.freeze_panes = "A2"
     wb.save(out)
@@ -368,7 +389,7 @@ def write_master(rows, out):
 def summarize(rows):
     inv = OrderedDict()
     for r in rows:
-        d = inv.setdefault(r["inv"], dict(inv=r["inv"], country=r["country"], mode=r.get("mode"), crd=None, podd=None, cus=r.get("cus"), fwd=r.get("fwd"), coo=r.get("coo"), po=0, qty=0, amount=0.0, nw=None, gw=None))
+        d = inv.setdefault(r["inv"], dict(inv=r["inv"], country=r["country"], mode=r.get("mode"), crd=None, podd=None, cus=r.get("cus"), fwd=r.get("fwd"), coo=r.get("coo"), po=0, qty=0, amount=0.0, surcharge=0.0, nw=None, gw=None))
         if r.get("date") and (d["crd"] is None or r["date"] < d["crd"]):
             d["crd"] = r["date"]                      # earliest CRD of the invoice's PO lines
         if r.get("podd") and (d["podd"] is None or r["podd"] < d["podd"]):
@@ -382,6 +403,7 @@ def summarize(rows):
         d["po"] += 1
         d["qty"] += r["qty"]
         d["amount"] = round(d["amount"] + r["amount"], 2)
+        d["surcharge"] = round(d["surcharge"] + (r.get("surcharge") or 0.0), 2)
         if r["nw"] is not None:
             d["nw"], d["gw"] = r["nw"], r["gw"]
     return list(inv.values())

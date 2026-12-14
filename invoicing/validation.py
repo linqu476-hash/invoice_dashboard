@@ -118,8 +118,9 @@ def _bucket(report, store, code, level, message, row):
     store[code].rows.append(row)
 
 
-def validate_master(path):
-    """Check a MASTER_INVOICE.xlsx before the engine reads it. Rows are Excel row numbers (header = row 1)."""
+def validate_master(path, surcharge=False):
+    """Check a MASTER_INVOICE.xlsx before the engine reads it. Rows are Excel row numbers (header = row 1).
+    surcharge = the invoices will be built with the SURCHARGE column added to AMOUNT, so the master total (rep.amount) includes it."""
     rep = Report()
     bad = check_xlsx_path(path)
     if bad:
@@ -161,6 +162,12 @@ def validate_master(path):
             sums_qty += int(qty)
             if qty <= 0:
                 _bucket(rep, store, "qty_not_positive", "warning", "QTY is zero or negative.", n)
+        if surcharge and "SURCHARGE" in ix:
+            sv = _num(cell("SURCHARGE"))
+            if sv is None and cell("SURCHARGE") not in (None, ""):
+                _bucket(rep, store, "surcharge_text", "warning", "SURCHARGE is not a number (not added).", n)
+            elif sv is not None and amt is not None:
+                amt = amt + sv
         if amt is None:
             _bucket(rep, store, "amount_missing", "error", "AMOUNT is empty or not a number.", n)
         else:
