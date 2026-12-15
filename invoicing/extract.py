@@ -9,6 +9,8 @@ How the packing plan is read
   * a PO line   = a row with INV.NO. and PO Number
   * a carton    = the PO lines above an orange "carton total" row (CARTON NO. = 1, 2, 3 ...)
                   or, for an invoice with a single carton, above the green "1 OF 1" row
+  * WOVEN and KNITTED never share an invoice: a carton whose lines are both is split into one master invoice per fabric
+    (the fabric of the first line keeps the invoice number, the other one takes the next number: SC260557 WOVEN, SC260557-1 KNITTED)
   * every carton after the first one of the same invoice is a split:
         SC260458  (carton 1),  SC260458-1  (carton 2),  SC260458-2  (carton 3) ...
   * N.W  = sum of  (Ordered Quantity x weight)  of the carton's PO lines
@@ -39,9 +41,9 @@ import openpyxl
 from openpyxl.styles import Font
 
 try:
-    from . import presell                 # inside the Django project
+    from . import presell, engine         # inside the Django project
 except ImportError:
-    import presell                        # run alone: python invoicing/extract.py
+    import presell, engine                # run alone: python invoicing/extract.py
 
 MASTER_HEADER = ["INV NO", "INV DATE", "PO NO", "CUSTOMER PO NO", "ART NO", "CUS NO", "COUNTRY", "DESCRIPTION", "HTS CODE",
                  "AMOUNT", "QTY", "N.W", "G.W", "MODE", "SURCHARGE"]
@@ -165,6 +167,23 @@ def set_force(invoices):
     _ctx.force = set(invoices or ())
 
 
+def fabric_parts(lines):
+    """[(fabric, lines)] of a carton: ONE part normally, TWO when the carton has WOVEN and KNITTED lines (they never share an invoice).
+    The fabric is read like the invoice does (engine.fabric_type); a line with no KNITTED / WOVEN word follows the line above it."""
+    fabs = [engine.fabric_type(l["desc"]) for l in lines]
+    real = []
+    for f in fabs:
+        if f and f not in real:
+            real.append(f)
+    if len(real) < 2:
+        return [(real[0] if real else "", lines)]
+    groups, cur = {f: [] for f in real}, real[0]
+    for l, f in zip(lines, fabs):
+        cur = f or cur
+        groups[cur].append(l)
+    return [(f, groups[f]) for f in real]
+
+
 def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUNT, min_usa_gw=MIN_USA_GW_KG, force=None):
     """Returns (rows, notes). rows are master rows; notes are warnings (text).
     only = build just these invoices; skip = leave these invoices out of the master (SC260458 skips SC260458 and its -1, -2 ... cartons).
@@ -249,7 +268,8 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                     notes.append(f"Row {r} PO {po}: unit weight is empty -> counted as 0.")
                 uw = 0.0
             # FIX: NW./KGS. is the weight of the whole line -> add it as it is; a "Weight" column is per piece -> x quantity
-            cur["nw"] += uw if c.get("nw_line") else (uq if uq is not None else q) * uw
+            lw = uw if c.get("nw_line") else (uq if uq is not None else q) * uw
+            cur["nw"] += lw
             cw = _num(g(r, "carton_w"))
             if cw:
                 cur["cw"] = (cur["cw"] or 0.0) + cw
@@ -259,7 +279,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                 cpo=_txt(g(r, "cpo")), art=_txt(g(r, "art")), mode=_txt(g(r, "mode")), fwd=_txt(g(r, "fwd")), coo=_txt(g(r, "coo")), crd=_date(g(r, "crd")), podd=_date(g(r, "podd")), country=str(g(r, "country") or "").strip(),
                 desc=str(g(r, "desc") or "").strip(),
                 hts=int(h) if isinstance(h, (int, float)) else h,
-                amount=amount, qty=int(q), surcharge=sur))
+                amount=amount, qty=int(q), surcharge=sur, w=lw))
             continue
         # not a PO line: carton total (orange) or invoice total (green) rows
         no = g(r, "carton_no")
@@ -315,24 +335,38 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                                 coo=next((l["coo"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["coo"]), None), mode=modes.get(k) or next(
         (l["mode"] for ct in cartons if ct["inv"] == k for l in ct["lines"] if l["mode"]), None)) for k, v in low.items()}
 
-    # splits: 2nd carton of an invoice -> -1, 3rd -> -2 ...
+    # splits: 2nd carton of an invoice -> -1, 3rd -> -2 ...; a carton with WOVEN and KNITTED lines is one invoice PER FABRIC
     seen, rows = {}, []
     for ct in cartons:
-        n = seen.get(ct["inv"], 0)
-        seen[ct["inv"]] = n + 1
-        no = ct["inv"] if n == 0 else f"{ct['inv']}-{n}"
-        if only and ct["inv"] not in only and no not in only:
-            continue
-        if skip and (ct["inv"] in skip or no in skip):
-            continue
-        if ct["inv"] in low:
-            continue
-        nw = round(ct["nw"], 3)
-        gw = round(ct["nw"] + (ct["cw"] or 0.0), 3)
-        for i, ln in enumerate(ct["lines"]):
-            rows.append(dict(inv=no, fwd=ln["fwd"], coo=ln["coo"], mode=modes.get(ct["inv"]) or ln["mode"], date=ln["crd"], podd=ln["podd"], po=ln["po"], cpo=ln["cpo"], art=ln["art"], cus=ln["cus"], country=ln["country"], desc=ln["desc"],
-                             hts=ln["hts"], amount=ln["amount"], qty=ln["qty"], surcharge=ln.get("surcharge"),
-                             nw=nw if i == 0 else None, gw=gw if i == 0 else None))
+        parts = fabric_parts(ct["lines"])
+        made = []
+        for pi, (fab, lines) in enumerate(parts):
+            n = seen.get(ct["inv"], 0)
+            seen[ct["inv"]] = n + 1
+            no = ct["inv"] if n == 0 else f"{ct['inv']}-{n}"
+            made.append(f"{no} ({fab}, {len(lines)} lines)")
+            if only and ct["inv"] not in only and no not in only:
+                continue
+            if skip and (ct["inv"] in skip or no in skip):
+                continue
+            if ct["inv"] in low:
+                continue
+            if len(parts) == 1:
+                nw = round(ct["nw"], 3)
+                gw = round(ct["nw"] + (ct["cw"] or 0.0), 3)
+            else:                                            # one physical carton, two invoices: N.W by lines, the carton weight on the first invoice
+                part_nw = sum(l.get("w", 0.0) for l in lines)
+                if pi == 0 and not any(l.get("w") for l in ct["lines"]):
+                    part_nw = ct["nw"]                       # the lines gave no weight (N.W came from the carton total row)
+                nw = round(part_nw, 3)
+                gw = round(part_nw + ((ct["cw"] or 0.0) if pi == 0 else 0.0), 3)
+            for i, ln in enumerate(lines):
+                rows.append(dict(inv=no, fab=fab, fwd=ln["fwd"], coo=ln["coo"], mode=modes.get(ct["inv"]) or ln["mode"], date=ln["crd"], podd=ln["podd"], po=ln["po"], cpo=ln["cpo"], art=ln["art"], cus=ln["cus"], country=ln["country"], desc=ln["desc"],
+                                 hts=ln["hts"], amount=ln["amount"], qty=ln["qty"], surcharge=ln.get("surcharge"),
+                                 nw=nw if i == 0 else None, gw=gw if i == 0 else None))
+        if len(parts) > 1:
+            notes.append(f"{ct['inv']}: the carton has WOVEN and KNITTED lines -> split into {', '.join(made)} (woven and knitted never share an invoice). "
+                         f"N.W is split by lines, the carton weight is on the first one.")
     if only:
         found = {r["inv"].split("-")[0] for r in rows} | {r["inv"] for r in rows}
         for want in only:
@@ -353,7 +387,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                     notes.append(f"{r['inv']} PO {r['po']}: surcharge {r['surcharge']:.2f} is NEGATIVE (Total Document Amount is lower than Total Merchandise Amount).")
             first, tot = {}, {}                                   # TOTAL surcharge of each INVOICE (all its cartons: SC260540, SC260540-1, -2 ...) -> its FIRST PO line only
             for r in rows:
-                fam = re.sub(r"-\d+$", "", r["inv"])
+                fam = (re.sub(r"-\d+$", "", r["inv"]), r.get("fab", ""))      # an invoice = its cartons of the same fabric
                 first.setdefault(fam, r)
                 if r.get("surcharge") is not None:
                     tot[fam] = round(tot.get(fam, 0.0) + r["surcharge"], 2)
@@ -364,6 +398,8 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
                 notes.append(f"Surcharge (Total Document Amount - Total Merchandise Amount) found on {len(hit)} of {len(rows)} PO lines: "
                              f"{round(sum(tot.values()), 2):+.2f} USD in total. The total of each invoice (all its cartons) is written to the SURCHARGE column on the FIRST PO line of that invoice. "
                              f"AMOUNT is Total Merchandise; tick 'Add surcharge' on the Build invoices page to add it into that unit price.")
+    for r in rows:
+        r.pop("fab", None)
     if not rows:
         raise PackingError("No PO lines left to build: every invoice was skipped or is below the minimum amount / USA weight." if (skip or low)
                            else "No PO lines found in the packing plan.")
