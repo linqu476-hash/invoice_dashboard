@@ -189,6 +189,19 @@ class SurchargeTests(unittest.TestCase):
         self.assertEqual(switch_fabric("UNISEX JACKET 100%POLYESTER(100%RECYCLED)MWOVEN", "KNITTED"), "UNISEX JACKET 100%POLYESTER(100%RECYCLED)KNITTED")
         self.assertEqual(switch_fabric("UNISEX TIGHTS KNITTED", "KNITTED"), "UNISEX TIGHTS KNITTED")
 
+    def test_samples_marker_is_removed_from_the_description(self):
+        from invoicing import engine, extract as ex
+        for raw in ("\u2018Samples\u2019  WOMEN'S T-SHIRT 100%POLYESTER(100%RECYCLED) KNITTED", "'Samples' WOMEN'S T-SHIRT 100%POLYESTER(100%RECYCLED) KNITTED",
+                    "\u201cSAMPLE\u201d WOMEN'S T-SHIRT 100%POLYESTER(100%RECYCLED) KNITTED", "Samples WOMEN'S T-SHIRT 100%POLYESTER(100%RECYCLED) KNITTED"):
+            self.assertEqual(ex.strip_sample(raw), "WOMEN'S T-SHIRT 100%POLYESTER(100%RECYCLED) KNITTED")
+            self.assertEqual(engine.clean_desc(raw), "WOMEN'S T-SHIRT 100%POLYESTER(100%RECYCLED) KNITTED")
+        self.assertEqual(ex.strip_sample("MEN'S JACKET WOVEN"), "MEN'S JACKET WOVEN")             # nothing to remove
+        self.assertEqual(ex.strip_sample("UNISEX RESAMPLES KIT"), "UNISEX RESAMPLES KIT")          # only the marker, not words that contain it
+        m = self.master(lines=[(4500000071, 15.85, 1, 15.85, 15.90, "SC900002", "\u2018Samples\u2019  WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN")])
+        ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
+        self.assertEqual(ws.cell(2, 8).value, "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN")
+        self.assertTrue(any("'Samples' was removed from the description of 1 line" in n for n in m["notes"]))
+
     def test_one_fabric_carton_has_no_question(self):
         W = "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN"
         m = self.master(lines=[(4500000061, 15.85, 1, 15.85, 15.90, "SC900002", W), (4500000062, 20.46, 1, 20.46, 20.51, "SC900002", W)])
