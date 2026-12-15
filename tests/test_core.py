@@ -56,18 +56,20 @@ def make_plan(with_doc=True, lines=None):
     ws.append(head)
     lines = lines or [(4500000001, 15.85, 1, 15.85, 15.90), (4500000002, 20.46, 1, 20.46, 20.51), (4500000003, 17.37, 3, 52.11, 52.18)]
     prev, k = None, 0
-    for po, price, q, merch, doc, *inv in lines:
+    for po, price, q, merch, doc, *extra in lines:
+        inv, desc = (extra + [None, None])[:2]
+        desc = desc or "UNISEX SHORTS"
         if po == "CARTON":                                                  # end of a carton of the same invoice
             k += 1
             ws.append([None] * (len(head) - 2) + [k, None])
             continue
-        inv = inv[0] if inv else "SC900002"
+        inv = inv or "SC900002"
         if prev and inv != prev:
             k += 1
             ws.append([None] * (len(head) - 2) + [k, None])                # carton total row of the previous invoice
             k = 0
         prev = inv
-        ws.append([inv, po, "999001", "UNITED KINGDOM", "UNISEX SHORTS", 6104630000, price, q, merch] + ([doc] if with_doc else []) + [None, datetime.datetime(2026, 12, 17)])
+        ws.append([inv, po, "999001", "UNITED KINGDOM", desc, 6104630000, price, q, merch] + ([doc] if with_doc else []) + [None, datetime.datetime(2026, 12, 17)])
     ws.append([None] * (len(head) - 2) + [k + 1, None])
     b = io.BytesIO()
     wb.save(b)
@@ -147,6 +149,34 @@ class SurchargeTests(unittest.TestCase):
         self.assertEqual(sorted(p for _, p in prices), [8.0, 10.0, 12.0, 16.22, 20.46])   # every other PO keeps its own price
         self.assertEqual(run["result"]["totals"]["amount"], 66.31 + 0.37)
         self.assertEqual(run["result"]["validation"]["differences"], [])
+
+    def test_woven_and_knitted_in_one_carton_become_two_invoices(self):
+        fresh_db()
+        W, K = "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN", "WOMEN'S PULLOVER 100%POLYESTER(71%RECYCLED) KNITTED"
+        lines = [(4500000051, 15.85, 1, 15.85, 15.90, "SC900002", W), (4500000052, 20.46, 1, 20.46, 20.51, "SC900002", K),
+                 (4500000053, 10.00, 1, 10.00, 10.10, "SC900002", W), (4500000054, 12.00, 1, 12.00, 12.03, "SC900002", K)]
+        m = self.master(lines=lines)
+        ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
+        data = [(ws.cell(r, 1).value, ws.cell(r, 3).value, ws.cell(r, 15).value) for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]
+        # the first line is WOVEN: SC900002 = WOVEN (2 lines), SC900002-1 = KNITTED (2 lines); each invoice has its OWN surcharge total on its first PO
+        self.assertEqual(data, [("SC900002", 4500000051, 0.15), ("SC900002", 4500000053, None),
+                                ("SC900002-1", 4500000052, 0.08), ("SC900002-1", 4500000054, None)])
+        self.assertTrue(any("WOVEN and KNITTED" in n and "SC900002-1 (KNITTED, 2 lines)" in n for n in m["notes"]))
+        run = runner.build_invoices(m["master"], "m.xlsx", surcharge=True)
+        invs = run["result"]["invoices"]
+        self.assertEqual([i["no"] for i in invs], ["SC900002", "SC900002-1"])
+        self.assertEqual([[(l["po"], l["price"]) for g in i["groups"] for l in g["lines"]] for i in invs],
+                         [[("4500000051", 16.0), ("4500000053", 10.0)], [("4500000052", 20.54), ("4500000054", 12.0)]])
+        self.assertEqual(run["result"]["totals"]["amount"], 58.31 + 0.23)
+        self.assertEqual(run["result"]["validation"]["differences"], [])
+
+    def test_one_fabric_carton_is_not_split(self):
+        W = "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN"
+        lines = [(4500000061, 15.85, 1, 15.85, 15.90, "SC900002", W), (4500000062, 20.46, 1, 20.46, 20.51, "SC900002", W)]
+        m = self.master(lines=lines)
+        ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
+        self.assertEqual({ws.cell(r, 1).value for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value}, {"SC900002"})
+        self.assertFalse(any("WOVEN and KNITTED" in n for n in m["notes"]))
 
     def test_each_invoice_gets_its_total_on_its_first_po_only(self):
         fresh_db()
