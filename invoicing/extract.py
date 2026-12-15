@@ -16,8 +16,9 @@ How the packing plan is read
             so it is added as it is, without multiplying by the quantity)
     G.W  = N.W + CARTON WEIGHT of that carton            (both are written on the carton's first row)
   * AMOUNT = column "Total Merchandise" of the PO line only (no calculation, no "Total Document", no subtotal rows)
-  * SURCHARGE = "Total Document Amount" - "Total Merchandise Amount" of the PO line (own master column, AMOUNT is NOT changed;
-    the "Add surcharge" option of the Build invoices page adds the TOTAL surcharge into the unit price of the first PO line of the first invoice; empty when the
+  * SURCHARGE = "Total Document Amount" - "Total Merchandise Amount" of the PO lines, written as ONE TOTAL PER INVOICE on the FIRST PO line of
+    that invoice (the other lines of the invoice stay empty). Own master column, AMOUNT is NOT changed; the "Add surcharge" option of the
+    Build invoices page adds each invoice's total into the unit price of its first PO line; empty when the
     packing plan has no "Total Document Amount" column)
   * INV DATE = Customer Request Date (CRD) of the PO line
 
@@ -347,13 +348,21 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
             notes.append("No 'Total Document Amount' column in the packing plan -> the SURCHARGE column of the master is empty.")
         else:
             hit = [r for r in rows if r.get("surcharge") and abs(r["surcharge"]) >= 0.005]
-            if hit:
-                notes.append(f"Surcharge (Total Document Amount - Total Merchandise Amount) found on {len(hit)} of {len(rows)} PO lines: "
-                             f"{round(sum(r['surcharge'] for r in hit), 2):+.2f} USD, written to the SURCHARGE column. AMOUNT is Total Merchandise; "
-                             f"tick 'Add surcharge' on the Build invoices page to add the total into the unit price of the first PO line of the first invoice.")
             for r in hit:
                 if r["surcharge"] < 0:
                     notes.append(f"{r['inv']} PO {r['po']}: surcharge {r['surcharge']:.2f} is NEGATIVE (Total Document Amount is lower than Total Merchandise Amount).")
+            first, tot = {}, {}                                   # TOTAL surcharge of each invoice -> its FIRST PO line only
+            for r in rows:
+                first.setdefault(r["inv"], r)
+                if r.get("surcharge") is not None:
+                    tot[r["inv"]] = round(tot.get(r["inv"], 0.0) + r["surcharge"], 2)
+                r["surcharge"] = None
+            for inv, t in tot.items():
+                first[inv]["surcharge"] = t
+            if hit:
+                notes.append(f"Surcharge (Total Document Amount - Total Merchandise Amount) found on {len(hit)} of {len(rows)} PO lines: "
+                             f"{round(sum(tot.values()), 2):+.2f} USD in total. The total of each invoice is written to the SURCHARGE column on the FIRST PO line of that invoice. "
+                             f"AMOUNT is Total Merchandise; tick 'Add surcharge' on the Build invoices page to add it into that unit price.")
     if not rows:
         raise PackingError("No PO lines left to build: every invoice was skipped or is below the minimum amount / USA weight." if (skip or low)
                            else "No PO lines found in the packing plan.")

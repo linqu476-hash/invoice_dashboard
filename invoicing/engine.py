@@ -583,7 +583,7 @@ def read_master(path, surcharge=False):
                    amt=float(g("AMOUNT")), qty=int(g("QTY")),
                    cpo=opt("CUSTOMER PO NO"), art=opt("ART NO"))
         if abs(sur) >= 0.005:
-            raw["sur"] = round(sur, 2)                 # only kept on the line: apply_invoice_surcharge() adds the invoice's surcharges to ONE unit price
+            raw["sur"] = round(sur, 2)                 # only kept on the line: apply_invoice_surcharge() adds the surcharges of each built invoice to ONE unit price (its first PO line)
         new_rows, n_sets = expand_set(raw)             # BABIES SETS / UNISEX SETS(T-SHIRT +SHORTS) -> invoice lines
         if n_sets:
             for x in new_rows: x["set"] = True         # set lines never take or give a surcharge (apply_surcharges)
@@ -1057,43 +1057,43 @@ def file_stem(base, fam):
     return "_".join(parts)
 
 def apply_invoice_surcharge(invs):
-    """OPTIONAL surcharge (Add surcharge on the Build invoices page). The surcharges (Total Document - Total Merchandise) of ALL PO lines of the run
-    are added together (TOTAL SURCHARGE) and put into the UNIT PRICE of the FIRST PO line of the FIRST invoice, and nowhere else: every other
-    PO line and every other invoice keeps its own price.
-      * first PO line has qty 1                      -> its price = old price + total surcharge  (no warning);
-      * first PO line has more than 1 piece          -> the first qty 1 PO line of that invoice takes it; a note says which;
-      * no qty 1 line in that invoice                -> the first line is split: (qty - 1) pcs at the old price + 1 pc at (old price + total surcharge)
+    """OPTIONAL surcharge (Add surcharge on the Build invoices page). The master carries the TOTAL surcharge of each invoice on its FIRST PO line
+    (SURCHARGE column, made on 'Packing plan to master'). Here the surcharges found in each BUILT invoice (cartons of one invoice may be merged,
+    so there can be more than one value) are added together and put into the UNIT PRICE of the FIRST PO line of that invoice, and nowhere else.
+      * first PO line has qty 1                      -> its price = old price + invoice surcharge  (no warning);
+      * first PO line has more than 1 piece          -> the first qty 1 PO line of the invoice takes it; a note says which;
+      * no qty 1 line in the invoice                 -> the first line is split: (qty - 1) pcs at the old price + 1 pc at (old price + surcharge)
                                                         (same layout as other split lines), with a note.
     SET lines are never chosen. Returns (number of PO lines that had a surcharge, total surcharge). The notes are shown as warnings of the invoice."""
     n, tot = 0, 0.0
-    for inv in invs.values():
-        for r in inv["rows"]:
-            if r.get("sur"):
-                n, tot = n + 1, round(tot + r["sur"], 2)
+    for no, inv in invs.items():
+        rows = inv["rows"]
+        S = round(sum(r.get("sur") or 0.0 for r in rows), 2)
+        n += sum(1 for r in rows if r.get("sur"))
+        tot = round(tot + S, 2)
+        for r in rows:
             r.pop("sur", None)
-    if abs(tot) < 0.005 or not invs:
-        return n, tot
-    no, inv = next(iter(invs.items()))
-    S, rows = tot, inv["rows"]
-    notes = inv.setdefault("notes", [])
-    cand = [r for r in rows if not r.get("set") and not r.get("cont")]
-    if not cand:                                       # only SET lines: the first line takes it (price may get more than 2 decimals)
-        rows[0]["amt"] = round(rows[0]["amt"] + S, 2)
-        notes.append(f"{no}: total surcharge {S:+.2f} added to PO {rows[0]['po']} (a SET line): check its unit price")
-        return n, tot
-    first = cand[0]
-    one = next((r for r in cand if r["qty"] == 1), None)
-    if one is first:
-        first["amt"] = round(first["amt"] + S, 2)
-    elif one is not None:
-        one["amt"] = round(one["amt"] + S, 2)
-        notes.append(f"{no}: total surcharge {S:+.2f} added to the unit price of PO {one['po']} (1 pc), because the first PO line {first['po']} has {first['qty']} pcs")
-    else:
-        unit = round(first["amt"] / first["qty"], 2)
-        extra = dict(first); extra.update(qty=1, amt=round(unit + S, 2), cont=True)
-        first["qty"] -= 1; first["amt"] = round(unit * first["qty"], 2)
-        rows.insert(rows.index(first) + 1, extra)
-        notes.append(f"{no}: total surcharge {S:+.2f} added to the unit price of 1 pc split off the first PO line {first['po']} ({unit + S:.2f}); no PO line with 1 piece in this invoice")
+        if abs(S) < 0.005:
+            continue
+        notes = inv.setdefault("notes", [])
+        cand = [r for r in rows if not r.get("set") and not r.get("cont")]
+        if not cand:                                   # only SET lines: the first line takes it (price may get more than 2 decimals)
+            rows[0]["amt"] = round(rows[0]["amt"] + S, 2)
+            notes.append(f"{no}: surcharge {S:+.2f} added to PO {rows[0]['po']} (a SET line): check its unit price")
+            continue
+        first = cand[0]
+        one = next((r for r in cand if r["qty"] == 1), None)
+        if one is first:
+            first["amt"] = round(first["amt"] + S, 2)
+        elif one is not None:
+            one["amt"] = round(one["amt"] + S, 2)
+            notes.append(f"{no}: surcharge {S:+.2f} added to the unit price of PO {one['po']} (1 pc), because the first PO line {first['po']} has {first['qty']} pcs")
+        else:
+            unit = round(first["amt"] / first["qty"], 2)
+            extra = dict(first); extra.update(qty=1, amt=round(unit + S, 2), cont=True)
+            first["qty"] -= 1; first["amt"] = round(unit * first["qty"], 2)
+            rows.insert(rows.index(first) + 1, extra)
+            notes.append(f"{no}: surcharge {S:+.2f} added to the unit price of 1 pc split off the first PO line {first['po']} ({unit + S:.2f}); no PO line with 1 piece in this invoice")
     return n, tot
 
 def process(master, template, packing, date_txt, outdir, consignees=None, hide_comp=None, merge=True, marks=None, progress=None, surcharge=False):
