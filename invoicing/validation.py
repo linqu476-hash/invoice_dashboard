@@ -118,6 +118,15 @@ def _bucket(report, store, code, level, message, row):
     store[code].rows.append(row)
 
 
+def _fabric(desc):
+    """'KNITTED' / 'WOVEN' / '' read like the invoice does (engine.fabric_type)."""
+    try:
+        from . import engine
+    except ImportError:
+        import engine
+    return engine.fabric_type(desc)
+
+
 def validate_master(path, surcharge=False):
     """Check a MASTER_INVOICE.xlsx before the engine reads it. Rows are Excel row numbers (header = row 1).
     surcharge = the invoices will be built with the SURCHARGE column added to AMOUNT, so the master total (rep.amount) includes it."""
@@ -147,6 +156,7 @@ def validate_master(path, surcharge=False):
         return rep
 
     store, seen = {}, {}
+    fabrics = {}                                            # invoice -> {fabric: [rows]}: woven and knitted never share an invoice
     sums_qty, sums_amt = 0, Decimal(0)
     for n, row in enumerate(rows[1:], start=2):
         cell = lambda k: row[ix[k]] if ix[k] < len(row) else None
@@ -182,6 +192,9 @@ def validate_master(path, surcharge=False):
             _bucket(rep, store, "country_blank", "warning", "COUNTRY is blank.", n)
         if not str(cell("HTS CODE") or "").strip():
             _bucket(rep, store, "hts_blank", "warning", "HTS CODE is blank.", n)
+        fab = _fabric(cell("DESCRIPTION"))
+        if fab:
+            fabrics.setdefault(str(cell("INV NO")).strip(), {}).setdefault(fab, []).append(n)
         if "SET" in str(cell("DESCRIPTION") or "").upper():      # BABIES SETS / UNISEX SETS are split into several invoice lines
             rep.sets = True
         key = tuple(str(cell(k)).strip().upper() for k in ("INV NO", "PO NO", "DESCRIPTION", "HTS CODE", "QTY", "AMOUNT"))
@@ -189,6 +202,10 @@ def validate_master(path, surcharge=False):
             _bucket(rep, store, "duplicate", "warning", f"identical to row {seen[key]} (same invoice, PO, description, HTS code, QTY and AMOUNT).", n)
         else:
             seen[key] = n
+    for inv, fb in fabrics.items():
+        if len(fb) > 1:
+            _bucket(rep, store, f"mixed_fabric_{inv}", "warning", f"{inv} has WOVEN and KNITTED lines in one invoice (a carton builds only one invoice): "
+                    "make the master again on 'Packing plan to master' and choose one fabric.", min(r for v in fb.values() for r in v))
     if rep.rows == 0:
         rep.add("error", "no_rows", "No data rows found: every row has an empty INV NO.")
     rep.qty, rep.amount = sums_qty, float(sums_amt)
