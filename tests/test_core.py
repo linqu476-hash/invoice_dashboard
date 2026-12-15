@@ -85,7 +85,7 @@ class SurchargeTests(unittest.TestCase):
         ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
         self.assertEqual(ws.cell(1, 15).value, "SURCHARGE")
         self.assertEqual([ws.cell(r, 10).value for r in (2, 3, 4)], [15.85, 20.46, 52.11])      # AMOUNT = merchandise
-        self.assertEqual([ws.cell(r, 15).value for r in (2, 3, 4)], [0.05, 0.05, 0.07])
+        self.assertEqual([ws.cell(r, 15).value for r in (2, 3, 4)], [0.17, None, None])               # TOTAL of the invoice, first PO line only
         self.assertTrue(runner.master_has_surcharge(m["master"]))
         self.assertTrue(any("0.17" in n and "Add surcharge" in n for n in m["notes"]))
 
@@ -105,7 +105,7 @@ class SurchargeTests(unittest.TestCase):
         on = runner.build_invoices(m, "MASTER_INVOICE.xlsx", surcharge=True)
         r = on["result"]
         self.assertEqual(r["totals"]["amount"], 88.59)                                         # = sum of Total Document Amount
-        self.assertEqual((r["surcharge"]["on"], r["surcharge"]["lines"], r["surcharge"]["amount"]), (True, 3, 0.17))
+        self.assertEqual((r["surcharge"]["on"], r["surcharge"]["lines"], r["surcharge"]["amount"]), (True, 1, 0.17))                  # 1 PO line takes the total of 3
         self.assertEqual(r["validation"]["differences"], [])                                  # master total (with surcharge) = invoice total
         # the TOTAL surcharge (0.05 + 0.05 + 0.07 = 0.17) is in the unit price of the FIRST PO line only, the other lines keep their price
         self.assertEqual(self.prices(on), [("4500000001", 1, 16.02, 16.02), ("4500000002", 1, 20.46, 20.46), ("4500000003", 3, 17.37, 52.11)])
@@ -113,13 +113,24 @@ class SurchargeTests(unittest.TestCase):
         again = runner.rebuild(on)
         self.assertEqual(again["result"]["totals"]["amount"], 88.59)                           # rebuild keeps the option
 
-    def test_total_surcharge_goes_to_first_po_of_first_invoice_only(self):
+    def test_master_total_per_invoice_on_first_po_line(self):
+        lines = [(4500000031, 15.85, 1, 15.85, 15.90), (4500000032, 20.46, 1, 20.46, 20.51), (4500000033, 10.00, 1, 10.00, 10.10, "SC900003"),
+                 (4500000034, 12.00, 1, 12.00, 12.03, "SC900003")]
+        m = self.master(lines=lines)
+        ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
+        data = [(ws.cell(r, 1).value, ws.cell(r, 15).value) for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]      # spacer rows skipped
+        self.assertEqual(data,
+                         [("SC900002", 0.1), ("SC900002", None), ("SC900003", 0.13), ("SC900003", None)])
+        self.assertEqual(m["surcharge"], 0.23)
+
+    def test_each_invoice_gets_its_total_on_its_first_po_only(self):
         fresh_db()
-        lines = [(4500000031, 15.85, 1, 15.85, 15.90), (4500000032, 20.46, 1, 20.46, 20.51), (4500000033, 10.00, 1, 10.00, 10.10, "SC900003")]
+        lines = [(4500000031, 15.85, 1, 15.85, 15.90), (4500000032, 20.46, 1, 20.46, 20.51), (4500000033, 10.00, 1, 10.00, 10.10, "SC900003"),
+                 (4500000034, 12.00, 1, 12.00, 12.03, "SC900003")]
         run = runner.build_invoices(self.master(lines=lines)["master"], "m.xlsx", surcharge=True)
         inv = {i["no"]: [(l["po"], l["price"]) for g in i["groups"] for l in g["lines"]] for i in run["result"]["invoices"]}
-        self.assertEqual(inv, {"SC900002": [("4500000031", 16.05), ("4500000032", 20.46)], "SC900003": [("4500000033", 10.0)]})   # 0.05 + 0.05 + 0.10 = 0.20 in ONE price
-        self.assertEqual(run["result"]["totals"]["amount"], 46.51)
+        self.assertEqual(inv, {"SC900002": [("4500000031", 15.95), ("4500000032", 20.46)], "SC900003": [("4500000033", 10.13), ("4500000034", 12.0)]})
+        self.assertEqual(run["result"]["totals"]["amount"], 58.31 + 0.23)
         self.assertEqual(run["result"]["validation"]["differences"], [])
         self.assertEqual([w for i in run["result"]["invoices"] for w in i["warnings"]], [])
 
