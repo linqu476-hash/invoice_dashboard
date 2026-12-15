@@ -207,7 +207,8 @@ with tab_master:
             col.metric(label, value)
         if m.get("surcharge"):
             st.info(f"The master has a SURCHARGE column: **{m['surcharge']:+,.2f} USD** (Total Document Amount − Total Merchandise Amount). "
-                    "The Amount above does not include it. Tick **Add surcharge** in the Options of the Build invoices page to add it.")
+                    "It is written as one total per invoice on the first PO line of that invoice. The Amount above does not include it. "
+                    "Tick **Add surcharge** in the Options of the Build invoices page to add it into that unit price.")
         if m["converted"]:
             st.info("Pre-sell packing plan detected: converted to the packing plan layout before the master was built.")
         if m["skipped"]:
