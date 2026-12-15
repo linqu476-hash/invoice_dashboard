@@ -165,6 +165,16 @@ def set_force(invoices):
     _ctx.force = set(invoices or ())
 
 
+# The word 'Samples' (with its quotes, any quote style) is a marker of the packing plan, not part of the goods description: it is removed
+# from DESCRIPTION when the master is made ("'Samples'  WOMEN'S JACKET ..." -> "WOMEN'S JACKET ..."). A bare SAMPLE / SAMPLES at the very start goes too.
+_SAMPLE_RE = re.compile(r"[\u2018\u2019\u201c\u201d'\"`\u00b4]+\s*samples?\s*[\u2018\u2019\u201c\u201d'\"`\u00b4]+|^\s*samples?(?![A-Za-z0-9])", re.I)
+
+
+def strip_sample(desc):
+    """Description without the 'Samples' marker, extra spaces collapsed."""
+    return " ".join(_SAMPLE_RE.sub(" ", str(desc or "")).split())
+
+
 def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUNT, min_usa_gw=MIN_USA_GW_KG, force=None):
     """Returns (rows, notes). rows are master rows; notes are warnings (text).
     only = build just these invoices; skip = leave these invoices out of the master (SC260458 skips SC260458 and its -1, -2 ... cartons).
@@ -257,7 +267,7 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
             cur["lines"].append(dict(
                 po=int(po) if str(po).isdigit() else po, cus=g(r, "cus"),
                 cpo=_txt(g(r, "cpo")), art=_txt(g(r, "art")), mode=_txt(g(r, "mode")), fwd=_txt(g(r, "fwd")), coo=_txt(g(r, "coo")), crd=_date(g(r, "crd")), podd=_date(g(r, "podd")), country=str(g(r, "country") or "").strip(),
-                desc=str(g(r, "desc") or "").strip(),
+                desc=strip_sample(g(r, "desc")), sample=bool(_SAMPLE_RE.search(str(g(r, "desc") or ""))),
                 hts=int(h) if isinstance(h, (int, float)) else h,
                 amount=amount, qty=int(q), surcharge=sur))
             continue
@@ -343,6 +353,9 @@ def extract(path, sheet=None, only=None, skip=None, min_amount=MIN_INVOICE_AMOUN
         for want in skip:
             if want not in present and not any(want == f"{i}-{n}" for i in present for n in range(1, 50)):
                 notes.append(f"Invoice {want} to skip was not found in the packing plan.")
+    n_sample = sum(1 for ct in cartons for ln in ct["lines"] if ln.get("sample"))
+    if n_sample and rows:
+        notes.append(f"The word 'Samples' was removed from the description of {n_sample} line(s).")
     if rows:
         if "doc" not in c:
             notes.append("No 'Total Document Amount' column in the packing plan -> the SURCHARGE column of the master is empty.")

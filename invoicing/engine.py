@@ -271,13 +271,16 @@ def r2(x):
 REMOVE_WORDS = ("SWIM",)
 _REMOVE_RE = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(map(re.escape, REMOVE_WORDS)) + r")(?![A-Za-z0-9])", re.I)
 
+# The packing plan marker 'Samples' (with its quotes) is not part of the goods description (same rule as invoicing/extract.py strip_sample).
+_SAMPLE_RE = re.compile(r"[\u2018\u2019\u201c\u201d'\"`\u00b4]+\s*samples?\s*[\u2018\u2019\u201c\u201d'\"`\u00b4]+|^\s*samples?(?![A-Za-z0-9])", re.I)
+
 def clean_desc(desc):
-    """Description from the master without the words in REMOVE_WORDS (SWIM), extra spaces collapsed.
+    """Description from the master without the words in REMOVE_WORDS (SWIM) and without the 'Samples' marker, extra spaces collapsed.
     Done once when the master is read, so grouping, HTS line, composition and totals all use the cleaned text
     ('MEN'S SWIM SHORTS' and 'MEN'S SHORTS' with the same HTS code become one group)."""
     if desc is None:
         return desc
-    return " ".join(_REMOVE_RE.sub(" ", str(desc)).split())
+    return " ".join(_REMOVE_RE.sub(" ", _SAMPLE_RE.sub(" ", str(desc))).split())
 
 def split_desc(desc):
     desc = " ".join(str(desc).split())
