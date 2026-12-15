@@ -213,7 +213,7 @@ with st.expander("Options"):
     _src = up.getvalue() if up else (handoff["data"] if handoff else None)
     _has_sur = bool(_src) and runner.master_has_surcharge(_src)
     add_sur = st.checkbox("Add surcharge (Total Document Amount − Total Merchandise Amount)", value=False, disabled=not _has_sur, key="build_surcharge",
-                          help="The surcharge of each invoice (SURCHARGE column of the master: one total per invoice, on its first PO line) is added to the UNIT PRICE of the FIRST PO line of that invoice only; "
+                          help="The surcharge of each invoice (SURCHARGE column of the master: one total per invoice, all its cartons together, on its first PO line) is added to the UNIT PRICE of the FIRST PO line of that invoice only; "
                                "every other PO line keeps its price. Off (default): Total Merchandise Amount only. "
                                "If that PO line has more than 1 piece, the first PO line with 1 piece of the same invoice takes it (or 1 piece is split off) and a note is shown under 'Check before sending'.")
     if _src and not _has_sur:
