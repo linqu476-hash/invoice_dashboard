@@ -55,14 +55,20 @@ def make_plan(with_doc=True, lines=None):
             "Ordered Quantity", "Total Merchandise Amount"] + (["Total Document Amount"] if with_doc else []) + ["CARTON NO.", "Customer Request Date (CRD)"]
     ws.append(head)
     lines = lines or [(4500000001, 15.85, 1, 15.85, 15.90), (4500000002, 20.46, 1, 20.46, 20.51), (4500000003, 17.37, 3, 52.11, 52.18)]
-    prev = None
+    prev, k = None, 0
     for po, price, q, merch, doc, *inv in lines:
+        if po == "CARTON":                                                  # end of a carton of the same invoice
+            k += 1
+            ws.append([None] * (len(head) - 2) + [k, None])
+            continue
         inv = inv[0] if inv else "SC900002"
         if prev and inv != prev:
-            ws.append([None] * (len(head) - 2) + [1, None])                # carton total row of the previous invoice
+            k += 1
+            ws.append([None] * (len(head) - 2) + [k, None])                # carton total row of the previous invoice
+            k = 0
         prev = inv
         ws.append([inv, po, "999001", "UNITED KINGDOM", "UNISEX SHORTS", 6104630000, price, q, merch] + ([doc] if with_doc else []) + [None, datetime.datetime(2026, 12, 17)])
-    ws.append([None] * (len(head) - 2) + [1, None])
+    ws.append([None] * (len(head) - 2) + [k + 1, None])
     b = io.BytesIO()
     wb.save(b)
     return b.getvalue()
@@ -122,6 +128,25 @@ class SurchargeTests(unittest.TestCase):
         self.assertEqual(data,
                          [("SC900002", 0.1), ("SC900002", None), ("SC900003", 0.13), ("SC900003", None)])
         self.assertEqual(m["surcharge"], 0.23)
+
+    def test_all_cartons_of_an_invoice_total_on_the_very_first_po(self):
+        fresh_db()
+        lines = [(4500000041, 15.85, 1, 15.85, 15.90), (4500000042, 20.46, 1, 20.46, 20.51), ("CARTON", 0, 0, 0, 0),
+                 (4500000043, 10.00, 1, 10.00, 10.20), (4500000044, 12.00, 1, 12.00, 12.03), ("CARTON", 0, 0, 0, 0),
+                 (4500000045, 8.00, 1, 8.00, 8.04)]
+        m = self.master(lines=lines)
+        ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
+        data = [(ws.cell(r, 1).value, ws.cell(r, 3).value, ws.cell(r, 15).value) for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]
+        self.assertEqual([d[0] for d in data], ["SC900002", "SC900002", "SC900002-1", "SC900002-1", "SC900002-2"])        # 3 cartons
+        self.assertEqual([d[2] for d in data], [0.37, None, None, None, None])        # 0.05 + 0.05 + 0.20 + 0.03 + 0.04 = 0.37 on the very first PO only
+        self.assertEqual(m["surcharge"], 0.37)
+        run = runner.build_invoices(m["master"], "m.xlsx", surcharge=True)             # the 3 cartons merge into one invoice
+        prices = [(l["po"], l["price"]) for i in run["result"]["invoices"] for g in i["groups"] for l in g["lines"]]
+        self.assertEqual(len(run["result"]["invoices"]), 1)
+        self.assertEqual(prices[0], ("4500000041", 16.22))                            # 15.85 + 0.37
+        self.assertEqual(sorted(p for _, p in prices), [8.0, 10.0, 12.0, 16.22, 20.46])   # every other PO keeps its own price
+        self.assertEqual(run["result"]["totals"]["amount"], 66.31 + 0.37)
+        self.assertEqual(run["result"]["validation"]["differences"], [])
 
     def test_each_invoice_gets_its_total_on_its_first_po_only(self):
         fresh_db()
