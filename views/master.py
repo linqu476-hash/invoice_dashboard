@@ -176,8 +176,9 @@ with tab_master:
                     "- Change the limits at the top of `invoicing/extract.py`.")
     if st.button("Build master invoice", type="primary", disabled=not packing):
         st.session_state.pop("master_run", None)
-        for k in ("master_full", "master_force", "master_unchecked"):
+        for k in ("master_full", "master_force", "master_unchecked", "master_fabric"):
             st.session_state.pop(k, None)
+        st.session_state["master_build_id"] = st.session_state.get("master_build_id", 0) + 1       # new radio keys: no old choice is shown
         try:
             with st.spinner(f"Reading {len(packing)} file(s) ..."):
                 st.session_state["master_run"] = packing_uploads.build_master_multi(
@@ -213,12 +214,48 @@ with tab_master:
             st.info("Pre-sell packing plan detected: converted to the packing plan layout before the master was built.")
         if m["skipped"]:
             st.caption("Skipped on request: " + ", ".join(m["skipped"]))
+        # ---------------- woven + knitted in one carton: ask which fabric the invoice has
+        mixed = m.get("mixed") or []
+        pending = [x for x in mixed if not x.get("chosen")]
+        if mixed:
+            st.markdown("##### Woven and knitted in the same invoice")
+            st.caption("A carton can build only **one** invoice, and woven and knitted never share an invoice. Choose the fabric of each invoice below: "
+                       "the description of its other lines is changed to it. Only the description changes, the HTS code does not (woven 62xx / knitted 61xx): check it.")
+            bid = st.session_state.get("master_build_id", 0)
+            with st.form("master_fabric_form"):
+                picks = {}
+                for x in mixed:
+                    n_w = sum(1 for l in x["lines"] if l["fabric"] == "WOVEN")
+                    n_k = sum(1 for l in x["lines"] if l["fabric"] == "KNITTED")
+                    st.markdown(f"**{x['inv']}**  ·  {n_w} WOVEN line(s), {n_k} KNITTED line(s)")
+                    st.dataframe(pd.DataFrame([{"PO": l["po"], "Article": l["art"], "Fabric": l["fabric"], "Description": l["desc"]} for l in x["lines"]]), hide_index=True)
+                    picks[x["inv"]] = st.radio(f"Fabric of {x['inv']}", packing_uploads.FABRICS, horizontal=True, key=f"fab_{bid}_{x['inv']}",
+                                               index=packing_uploads.FABRICS.index(x["chosen"]) if x.get("chosen") else None)
+                if st.form_submit_button("Apply fabric choice", type="primary", disabled=not packing):
+                    chosen_now = {**st.session_state.get("master_fabric", {}), **{k: v for k, v in picks.items() if v}}
+                    skip_all = ",".join(x for x in [skip.strip(), *sorted(st.session_state.get("master_unchecked", ()))] if x)
+                    extract.set_force(set(st.session_state.get("master_force", ())))
+                    try:
+                        with st.spinner("Changing the description and rebuilding the master ..."):
+                            st.session_state["master_run"] = packing_uploads.build_master_multi(
+                                [(f.name, f.getvalue()) for f in packing], sheet.strip() or None, skip_all, fabric=chosen_now)
+                        st.session_state["master_fabric"] = chosen_now
+                    except Exception as e:
+                        st.error(f"Could not rebuild the master invoice: {e}")
+                    finally:
+                        extract.set_force(())
+                    st.rerun()
+            if pending:
+                st.warning(f"Choose the fabric for {len(pending)} invoice(s) ({', '.join(x['inv'] for x in pending)}) before you build the invoices.")
+            else:
+                st.success("Every invoice has one fabric now.")
         d1, d2, d3 = st.columns(3)
         d1.download_button("⬇ MASTER_INVOICE.xlsx", m["master"], file_name="MASTER_INVOICE.xlsx", mime=XLSX, type="primary", key="dl_master")
         if m["converted"]:
             d2.download_button("⬇ Converted packing plan" + ("s" if m["converted_name"].endswith(".zip") else ""), m["converted"],
                                file_name=m["converted_name"], mime="application/zip" if m["converted_name"].endswith(".zip") else XLSX, key="dl_converted")
-        if d3.button("Build the invoices from this master →"):
+        if d3.button("Build the invoices from this master →", disabled=bool(pending),
+                     help="Choose the fabric of the invoices listed above first." if pending else None):
             st.session_state["master_handoff"] = dict(data=m["master"], source=f"MASTER_INVOICE ({m['source']})")
             st.session_state.pop("run", None)
             st.switch_page("views/build.py")
@@ -271,7 +308,7 @@ with tab_master:
                 try:
                     with st.spinner("Rebuilding the master ..."):
                         st.session_state["master_run"] = packing_uploads.build_master_multi(
-                            [(f.name, f.getvalue()) for f in packing], sheet.strip() or None, skip_all)
+                            [(f.name, f.getvalue()) for f in packing], sheet.strip() or None, skip_all, fabric=st.session_state.get("master_fabric"))
                     st.session_state["master_force"], st.session_state["master_unchecked"] = new_force, new_off
                 except Exception as e:
                     st.error(f"Could not rebuild the master invoice: {e}")
