@@ -29,6 +29,28 @@ def _names(v):
     return {str(x).strip() for x in items if str(x).strip()} or None
 
 
+FABRICS = ("WOVEN", "KNITTED")
+
+
+def mixed_fabric(rows):
+    """Master invoices (one per carton) that have BOTH woven and knitted lines: {invoice: [rows]}. A carton can only build ONE invoice, and woven and
+    knitted never share an invoice, so the person has to choose one fabric for the whole invoice (the fabric is read like the invoice does)."""
+    from invoicing import engine
+    by = {}
+    for r in rows:
+        by.setdefault(r["inv"], []).append(r)
+    return {inv: rs for inv, rs in by.items() if len({engine.fabric_type(r["desc"]) for r in rs} - {""}) > 1}
+
+
+def switch_fabric(desc, fabric):
+    """Description with the KNITTED / WOVEN word changed to `fabric` (only the description: the HTS code is not touched)."""
+    if fabric == "WOVEN":
+        return re.sub(r"KNITTED|\bKNIT\b", "WOVEN", desc, flags=re.I)
+    if fabric == "KNITTED":
+        return re.sub(r"M?WOVEN", "KNITTED", desc, flags=re.I)
+    return desc
+
+
 def read_packing_uploads(files, *, sheet=None, only=None, skip=None):
     """files: iterable of (name, bytes) -> dict(rows, results, notes, low, converted)
     rows      master rows (dicts) of every file that could be read, in upload order
@@ -82,9 +104,11 @@ def read_packing_uploads(files, *, sheet=None, only=None, skip=None):
     return dict(rows=rows, results=results, notes=notes_all, low=low, converted=converted)
 
 
-def build_master_multi(files, sheet=None, skip=None, only=None):
+def build_master_multi(files, sheet=None, skip=None, only=None, fabric=None):
     """Same dict as runner.build_master (rows, qty, amount, summary, splits, converted, skipped, master, source, notes, low)
     for ONE OR MORE files, plus `files` (one result per file) and `converted_name`.
+    mixed  = invoices that have woven AND knitted lines: [dict(inv, lines=[dict(po, art, desc, fabric)], chosen)] -- chosen is the fabric the person picked
+    fabric = {invoice: "WOVEN" | "KNITTED"}: the description of every line of that invoice is changed to that fabric before the master is written.
     master is None when no file could be read: show `files` to the person to see why."""
     from invoicing import extract as ptm
     r = read_packing_uploads(files, sheet=sheet, only=only, skip=skip)
@@ -96,6 +120,19 @@ def build_master_multi(files, sheet=None, skip=None, only=None):
                surcharge=round(sum(x.get("surcharge") or 0.0 for x in rows), 2))
     if not rows:
         return out
+    from invoicing import engine
+    fabric = {k: v for k, v in (fabric or {}).items() if v in FABRICS}
+    out["mixed"] = []
+    for inv, rs in mixed_fabric(rows).items():
+        lines = [dict(po=x["po"], art=x.get("art") or "", desc=x["desc"], fabric=engine.fabric_type(x["desc"]) or "-") for x in rs]
+        out["mixed"].append(dict(inv=inv, lines=lines, chosen=fabric.get(inv)))
+        if inv in fabric:                                                      # the person's choice: whole invoice = one fabric
+            changed = 0
+            for x in rs:
+                new = switch_fabric(x["desc"], fabric[inv])
+                changed += new != x["desc"]
+                x["desc"] = new
+            out["notes"].append(f"{inv}: the description of {changed} line(s) was changed to {fabric[inv]} (HTS code not changed), so the invoice has one fabric.")
     out["summary"] = ptm.summarize(rows)
     out["splits"] = sum(1 for s in out["summary"] if "-" in s["inv"])
     with tempfile.TemporaryDirectory() as tmp:
