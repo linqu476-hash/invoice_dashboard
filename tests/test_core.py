@@ -150,33 +150,49 @@ class SurchargeTests(unittest.TestCase):
         self.assertEqual(run["result"]["totals"]["amount"], 66.31 + 0.37)
         self.assertEqual(run["result"]["validation"]["differences"], [])
 
-    def test_woven_and_knitted_in_one_carton_become_two_invoices(self):
-        fresh_db()
-        W, K = "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN", "WOMEN'S PULLOVER 100%POLYESTER(71%RECYCLED) KNITTED"
-        lines = [(4500000051, 15.85, 1, 15.85, 15.90, "SC900002", W), (4500000052, 20.46, 1, 20.46, 20.51, "SC900002", K),
-                 (4500000053, 10.00, 1, 10.00, 10.10, "SC900002", W), (4500000054, 12.00, 1, 12.00, 12.03, "SC900002", K)]
-        m = self.master(lines=lines)
-        ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
-        data = [(ws.cell(r, 1).value, ws.cell(r, 3).value, ws.cell(r, 15).value) for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]
-        # the first line is WOVEN: SC900002 = WOVEN (2 lines), SC900002-1 = KNITTED (2 lines); each invoice has its OWN surcharge total on its first PO
-        self.assertEqual(data, [("SC900002", 4500000051, 0.15), ("SC900002", 4500000053, None),
-                                ("SC900002-1", 4500000052, 0.08), ("SC900002-1", 4500000054, None)])
-        self.assertTrue(any("WOVEN and KNITTED" in n and "SC900002-1 (KNITTED, 2 lines)" in n for n in m["notes"]))
-        run = runner.build_invoices(m["master"], "m.xlsx", surcharge=True)
-        invs = run["result"]["invoices"]
-        self.assertEqual([i["no"] for i in invs], ["SC900002", "SC900002-1"])
-        self.assertEqual([[(l["po"], l["price"]) for g in i["groups"] for l in g["lines"]] for i in invs],
-                         [[("4500000051", 16.0), ("4500000053", 10.0)], [("4500000052", 20.54), ("4500000054", 12.0)]])
-        self.assertEqual(run["result"]["totals"]["amount"], 58.31 + 0.23)
-        self.assertEqual(run["result"]["validation"]["differences"], [])
+    MIXED = [(4500000051, 15.85, 1, 15.85, 15.90, "SC900002", "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN"),
+             (4500000052, 20.46, 1, 20.46, 20.51, "SC900002", "WOMEN'S PULLOVER 100%POLYESTER(71%RECYCLED) KNITTED"),
+             (4500000053, 10.00, 1, 10.00, 10.10, "SC900002", "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN"),
+             (4500000054, 12.00, 1, 12.00, 12.03, "SC900002", "WOMEN'S TOP 100%POLYESTER(100%RECYCLED) KNITTED")]
 
-    def test_one_fabric_carton_is_not_split(self):
-        W = "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN"
-        lines = [(4500000061, 15.85, 1, 15.85, 15.90, "SC900002", W), (4500000062, 20.46, 1, 20.46, 20.51, "SC900002", W)]
-        m = self.master(lines=lines)
+    def test_mixed_carton_stays_one_invoice_and_is_reported(self):
+        from app_core import packing_uploads
+        m = self.master(lines=self.MIXED)
         ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
-        self.assertEqual({ws.cell(r, 1).value for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value}, {"SC900002"})
-        self.assertFalse(any("WOVEN and KNITTED" in n for n in m["notes"]))
+        self.assertEqual({ws.cell(r, 1).value for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value}, {"SC900002"})       # ONE carton = ONE invoice
+        self.assertEqual([(x["inv"], x["chosen"], [l["fabric"] for l in x["lines"]]) for x in m["mixed"]],
+                         [("SC900002", None, ["WOVEN", "KNITTED", "WOVEN", "KNITTED"])])
+        self.assertEqual(packing_uploads.FABRICS, ("WOVEN", "KNITTED"))
+        run = runner.build_invoices(m["master"], "m.xlsx")                              # a master that was not fixed is warned about
+        self.assertTrue(any(i["code"] == "mixed_fabric_SC900002" for i in run["result"]["validation"]["issues"]))
+
+    def test_fabric_choice_changes_the_description_of_the_whole_invoice(self):
+        from app_core import packing_uploads
+        from invoicing import engine
+        fresh_db()
+        for choice in ("WOVEN", "KNITTED"):
+            m = packing_uploads.build_master_multi([("plan.xlsx", make_plan(lines=self.MIXED))], fabric={"SC900002": choice})
+            ws = openpyxl.load_workbook(io.BytesIO(m["master"])).active
+            descs = [ws.cell(r, 8).value for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value]
+            self.assertEqual({engine.fabric_type(d) for d in descs}, {choice})
+            self.assertEqual(m["mixed"][0]["chosen"], choice)
+            self.assertTrue(any("was changed to " + choice in n for n in m["notes"]))
+            run = runner.build_invoices(m["master"], "m.xlsx")
+            self.assertEqual(len(run["result"]["invoices"]), 1)
+            self.assertFalse(any(i["code"].startswith("mixed_fabric") for i in run["result"]["validation"]["issues"]))
+        self.assertEqual(ws.cell(2, 9).value, 6104630000)                                  # the HTS code is not changed
+
+    def test_switch_fabric(self):
+        from app_core.packing_uploads import switch_fabric
+        self.assertEqual(switch_fabric("WOMEN'S PULLOVER 100%POLYESTER(71%RECYCLED) KNITTED", "WOVEN"), "WOMEN'S PULLOVER 100%POLYESTER(71%RECYCLED) WOVEN")
+        self.assertEqual(switch_fabric("WOMEN'S JACKET 87%POLYAMIDE/13%ELASTANE (KNITTED)", "WOVEN"), "WOMEN'S JACKET 87%POLYAMIDE/13%ELASTANE (WOVEN)")
+        self.assertEqual(switch_fabric("UNISEX JACKET 100%POLYESTER(100%RECYCLED)MWOVEN", "KNITTED"), "UNISEX JACKET 100%POLYESTER(100%RECYCLED)KNITTED")
+        self.assertEqual(switch_fabric("UNISEX TIGHTS KNITTED", "KNITTED"), "UNISEX TIGHTS KNITTED")
+
+    def test_one_fabric_carton_has_no_question(self):
+        W = "WOMEN'S JACKET 100%POLYESTER(100%RECYCLED) WOVEN"
+        m = self.master(lines=[(4500000061, 15.85, 1, 15.85, 15.90, "SC900002", W), (4500000062, 20.46, 1, 20.46, 20.51, "SC900002", W)])
+        self.assertEqual(m["mixed"], [])
 
     def test_each_invoice_gets_its_total_on_its_first_po_only(self):
         fresh_db()
