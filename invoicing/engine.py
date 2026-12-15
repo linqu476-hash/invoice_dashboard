@@ -1057,9 +1057,9 @@ def file_stem(base, fam):
     return "_".join(parts)
 
 def apply_invoice_surcharge(invs):
-    """OPTIONAL surcharge (Add surcharge on the Build invoices page). The master carries the TOTAL surcharge of each invoice on its FIRST PO line
-    (SURCHARGE column, made on 'Packing plan to master'). Here the surcharges found in each BUILT invoice (cartons of one invoice may be merged,
-    so there can be more than one value) are added together and put into the UNIT PRICE of the FIRST PO line of that invoice, and nowhere else.
+    """OPTIONAL surcharge (Add surcharge on the Build invoices page). The master carries the TOTAL surcharge of each invoice (ALL its cartons) on the
+    FIRST PO line of its first carton (SURCHARGE column, made on 'Packing plan to master'). Here the surcharges found in each BUILT invoice
+    (normally one value; cartons that are not merged are separate invoices) are added together and put into the UNIT PRICE of the FIRST PO line of that invoice, and nowhere else.
       * first PO line has qty 1                      -> its price = old price + invoice surcharge  (no warning);
       * first PO line has more than 1 piece          -> the first qty 1 PO line of the invoice takes it; a note says which;
       * no qty 1 line in the invoice                 -> the first line is split: (qty - 1) pcs at the old price + 1 pc at (old price + surcharge)
