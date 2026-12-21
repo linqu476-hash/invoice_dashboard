@@ -145,6 +145,7 @@ CONSIGNEES = {                                     # per destination country
 KEEP_CONTENT_COUNTRIES = {"UNITED KINGDOM", "SOUTH AFRICA", "AUSTRALIA"}
 # Maximum printed lines of ONE invoice, counted from the "TOTAL : n CARTONS." row down to the last PO line.
 # Only rows that hold a value are counted (the blank spacer rows between PO lines are not).
+IN_ORDER_COUNTRIES = {"UNITED KINGDOM"}   # cartons are combined only with their neighbours: 1,2,3 then 4,5 ... (never 1,2,4)
 LINE_LIMIT_KEEP = 28      # UK / SOUTH AFRICA / AUSTRALIA
 LINE_LIMIT_OTHER = 34     # every other destination country
 REMOVED_NAMES = {"ADIDAS INTERNATIONAL TRADING AG"}     # not printed for an entry WITHOUT address of its own (the UK template entry)
@@ -991,6 +992,7 @@ def _join(a, b):
 def merge_cartons(invs, hide_comp=None):
     """Master invoice (one INV NO per carton: SC260458, SC260458-1 ...) -> invoices with several cartons each.
     Per invoice family, every carton goes into the first invoice where
+      (IN_ORDER_COUNTRIES: only the latest invoice is tried, so carton order is kept)
       * country, CUSTOMER NO., INV DATE and fabric (KNITTED / WOVEN) are the same -- woven and knitted never share an invoice,
       * and the printed lines after combining (count_lines: TOTAL CARTONS row ... last PO line, blank rows not counted)
         stay within the limit: 28 for UK / SOUTH AFRICA / AUSTRALIA, 34 for every other country.
@@ -1003,7 +1005,8 @@ def merge_cartons(invs, hide_comp=None):
         for no, inv in fam:
             country = next(iter(inv["country"])); key = _merge_key(inv)
             hide, limit = hide_for(country, hide_comp), line_limit(country)
-            for b in bins:
+            # in-order countries: only the LAST invoice may take the next carton, so earlier ones are never reopened
+            for b in (bins[-1:] if country in IN_ORDER_COUNTRIES else bins):
                 if key is not None and b["key"] == key and count_lines(b["inv"]["rows"] + inv["rows"], hide) <= limit:
                     _join(b["inv"], inv); break
             else:
