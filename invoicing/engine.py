@@ -989,6 +989,11 @@ def _join(a, b):
     else:                                                  # weights are rounded per carton (0.1 KG), then added
         a["nw"] = float(r2(a["nw"]) + r2(b["nw"])); a["gw"] = float(r2(a["gw"]) + r2(b["gw"]))
 
+def carton_no(inv_no):
+    """SC260458 -> 1, SC260458-1 -> 2, SC260458-2 -> 3 ..."""
+    m = re.search(r"-(\d+)$", inv_no)
+    return int(m.group(1)) + 1 if m else 1
+
 def merge_cartons(invs, hide_comp=None):
     """Master invoice (one INV NO per carton: SC260458, SC260458-1 ...) -> invoices with several cartons each.
     Per invoice family, every carton goes into the first invoice where
@@ -1002,12 +1007,13 @@ def merge_cartons(invs, hide_comp=None):
     out = OrderedDict()
     for base, fam in family_map(invs).items():
         bins = []
-        for no, inv in fam:
+        for no, inv in sorted(fam, key=lambda x: carton_no(x[0])):
             country = next(iter(inv["country"])); key = _merge_key(inv)
             hide, limit = hide_for(country, hide_comp), line_limit(country)
             # in-order countries: only the LAST invoice may take the next carton, so earlier ones are never reopened
             for b in (bins[-1:] if country in IN_ORDER_COUNTRIES else bins):
-                if key is not None and b["key"] == key and count_lines(b["inv"]["rows"] + inv["rows"], hide) <= limit:
+                gap = country in IN_ORDER_COUNTRIES and carton_no(no) != carton_no(b["inv"]["names"][-1]) + 1
+                if not gap and key is not None and b["key"] == key and count_lines(b["inv"]["rows"] + inv["rows"], hide) <= limit:
                     _join(b["inv"], inv); break
             else:
                 first = dict(inv); first.update(rows=[dict(x) for x in inv["rows"]], raw=list(inv["raw"]), cus=set(inv["cus"]),
